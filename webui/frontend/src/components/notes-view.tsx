@@ -5,6 +5,7 @@ import { Sheet } from "@/components/sheet"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import type { Note } from "@/lib/api"
+import { DRUMS } from "@/lib/drums"
 import type { Source } from "@/lib/player"
 import { quantize, slotTime } from "@/lib/score"
 import { canNotate, stemLabel } from "@/lib/stems"
@@ -18,7 +19,7 @@ export function StemChoice({ studio }: { studio: Studio }) {
       label={text.stem}
       value={String(stem)}
       onChange={(value) => setStem(Number(value))}
-      options={song.stems.flatMap((s, i) => (canNotate(s, song.stems) ? [{ value: String(i), label: stemLabel(s.name) }] : []))}
+      options={song.stems.flatMap((s, i) => (canNotate(s, song.stems) ? [{ value: String(i), label: s.name === "drums" ? `${stemLabel(s.name)} (${text.experimental.toLowerCase()})` : stemLabel(s.name) }] : []))}
     />
   )
 }
@@ -32,7 +33,7 @@ export function Generate({ studio }: { studio: Studio }) {
     <div className="mx-auto my-[12vh] max-w-md px-4 text-center">
       <h2 className="mb-2 text-2xl leading-tight font-semibold">{busy ? text.listening : text.sheetFor(stemLabel(stem))}</h2>
       <p className="mb-5 text-muted-foreground" role="status">
-        {state === "error" ? text.generateFailed : busy ? (state === "queued" ? text.waiting : text.generateTime) : text.sheetHint}
+        {state === "error" ? text.generateFailed : busy ? (state === "queued" ? text.waiting : text.generateTime) : stem === "drums" ? text.drumsHint : text.sheetHint}
       </p>
       {busy ? (
         <Spinner className="mx-auto size-6" />
@@ -58,14 +59,19 @@ export function NotesView({ studio }: { studio: Studio }) {
   const [picked, setPicked] = useState<number | null>(null)
   const [adding, setAdding] = useState(false)
   const [length, setLength] = useState(4)
+  const [drum, setDrum] = useState(38)
+  const drums = stem === "drums"
   const note = notes?.find((n) => n.id === picked)
-  const chord = note && quantize(notes!, grid).find((c) => c.notes.includes(note))
+  const chord = note && quantize(notes!, grid, drums).find((c) => c.notes.includes(note))
 
-  const change = (edit: (n: Note) => Note) => notes && studio.editNotes(stem, notes.map((n) => (n.id === picked ? edit(n) : n)))
+  // The same pitch found twice on one sixteenth is drawn once, so both change together.
+  const slot = (n: Note) => Math.round(grid.beatAt(n.on) * grid.unit)
+  const same = (n: Note) => n.id === picked || (!!note && n.p === note.p && slot(n) === slot(note))
+  const change = (edit: (n: Note) => Note) => notes && studio.editNotes(stem, notes.map((n) => (same(n) ? edit(n) : n)))
   const move = (by: number) => change((n) => ({ ...n, p: Math.min(108, Math.max(21, n.p + by)), low: false }))
   const remove = () => {
     if (!note) return
-    studio.editNotes(stem, notes!.filter((n) => n !== note))
+    studio.editNotes(stem, notes!.filter((n) => !same(n)))
     setPicked(null)
   }
   const undo = () => {
@@ -79,12 +85,15 @@ export function NotesView({ studio }: { studio: Studio }) {
     const off = slotTime(grid, chord.at + value)
     studio.editNotes(stem, notes!.map((n) => (chord.notes.includes(n) ? { ...n, off: Math.max(n.on + 0.03, off), exact: true } : n)))
   }
-  const add = (at: number, p: number) => {
-    const step = length % 2 ? 1 : 2
-    const slot = Math.round(at / step) * step
-    const on = Math.max(0, slotTime(grid, slot))
+  const add = (at: number, pitch: number) => {
+    const step = drums || length % 2 ? 1 : 2
+    const p = drums ? drum : pitch
+    const place = Math.round(at / step) * step
+    const on = Math.max(0, slotTime(grid, place))
+    const twin = drums && notes!.find((n) => n.p === p && slot(n) === place)
+    if (twin) return setPicked(twin.id)
     const id = Math.max(-1, ...notes!.map((n) => n.id)) + 1
-    studio.editNotes(stem, [...notes!, { id, on, off: Math.max(on + 0.03, slotTime(grid, slot + length)), p, exact: true }].sort((a, b) => a.on - b.on))
+    studio.editNotes(stem, [...notes!, { id, on, off: drums ? on + 0.1 : Math.max(on + 0.03, slotTime(grid, place + length)), p, exact: !drums }].sort((a, b) => a.on - b.on))
     setPicked(id)
   }
 
@@ -92,8 +101,8 @@ export function NotesView({ studio }: { studio: Studio }) {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input,[role=dialog],[role=slider],[role=listbox],[role=combobox]")) return
       if (e.code === "KeyZ" && (e.metaKey || e.ctrlKey)) undo()
-      else if (note && e.code === "ArrowUp") move(e.shiftKey ? 12 : 1)
-      else if (note && e.code === "ArrowDown") move(e.shiftKey ? -12 : -1)
+      else if (note && !drums && e.code === "ArrowUp") move(e.shiftKey ? 12 : 1)
+      else if (note && !drums && e.code === "ArrowDown") move(e.shiftKey ? -12 : -1)
       else if (note && (e.code === "Delete" || e.code === "Backspace")) remove()
       else if (e.code === "Escape") {
         setAdding(false)
@@ -126,7 +135,19 @@ export function NotesView({ studio }: { studio: Studio }) {
             </Switch>
           ))}
         </div>
-        <Switch on={adding} onClick={() => { setAdding(!adding); setPicked(null) }}>{text.add}</Switch>
+        <Switch on={adding} onClick={() => { setAdding(!adding); setPicked(null) }}>{drums ? text.addHits : text.add}</Switch>
+        {drums ? (
+          <Choice
+            label={text.drum}
+            value={String(note?.p ?? drum)}
+            onChange={(value) => {
+              setDrum(Number(value))
+              if (note) change((n) => ({ ...n, p: Number(value) }))
+            }}
+            options={DRUMS.map((d) => ({ value: String(d.midi), label: text.drums[d.midi] }))}
+          />
+        ) : (
+        <>
         <Button variant="secondary" size="lg" disabled={!note} onClick={() => move(1)} title="↑, Shift+↑: octave">{text.higher}</Button>
         <Button variant="secondary" size="lg" disabled={!note} onClick={() => move(-1)} title="↓, Shift+↓: octave">{text.lower}</Button>
         <Choice
@@ -135,11 +156,13 @@ export function NotesView({ studio }: { studio: Studio }) {
           onChange={(value) => resize(Number(value))}
           options={Object.entries(text.lengths).map(([value, label]) => ({ value, label }))}
         />
+        </>
+        )}
         {note?.low && <Button variant="secondary" size="lg" onClick={() => change((n) => ({ ...n, low: false }))}>{text.noteOk}</Button>}
-        <Button variant="secondary" size="lg" disabled={!note} onClick={remove} title="Delete">{text.remove}</Button>
+        <Button variant="secondary" size="lg" disabled={!note} onClick={remove} title="Delete">{drums ? text.removeHit : text.remove}</Button>
         <Button variant="secondary" size="lg" disabled={!studio.canUndo(stem)} onClick={undo} title="Cmd/Ctrl+Z">{text.undo}</Button>
         <p className="w-full text-sm text-muted-foreground">
-          {text.draft}{low > 0 && `, ${text.unsure(low)}`}. {adding ? text.addHint : text.selectHint} <span role="status">{studio.saving ? text.saving : studio.canUndo(stem) ? text.saved : ""}</span>
+          {drums && `${text.experimental}. `}{text.draft}{low > 0 && `, ${text.unsure(low)}`}. {drums ? (adding ? text.addHitHint : text.selectHitHint) : adding ? text.addHint : text.selectHint} <span role="status">{studio.saving ? text.saving : studio.canUndo(stem) ? text.saved : ""}</span>
         </p>
       </Tools>
       <Sheet studio={studio} stem={stem} scale={45} picked={picked} onPick={setPicked} onAdd={adding ? add : undefined} showLow />

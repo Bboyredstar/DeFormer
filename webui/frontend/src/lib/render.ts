@@ -1,5 +1,5 @@
 import type { SongData } from "@/lib/api"
-import { audibleLevel, click, Tape, tone, type Settings } from "@/lib/player"
+import { audibleLevel, click, playNote, Tape, type Settings } from "@/lib/player"
 
 /** 16-bit stereo WAV. */
 export function wav(channels: Float32Array[], rate: number) {
@@ -37,12 +37,12 @@ export async function renderSong(song: SongData, settings: Settings, what: { mix
     settings.grid.clicks(0, song.duration).forEach((c) => click(extra, level, c.time, c.accent))
   }
   if (what.mix)
-    stems.forEach((_, k) => {
+    stems.forEach((stem, k) => {
       const channel = settings.channels[k]
       if (channel.source === "recording" || !audibleLevel(settings.channels, k)) return
       const pan = new StereoPannerNode(extra, { pan: channel.pan })
       pan.connect(new GainNode(extra, { gain: audibleLevel(settings.channels, k) })).connect(extra.destination)
-      settings.notes[k]?.forEach((n) => tone(extra, pan, n.on, n.off - n.on, n.p))
+      settings.notes[k]?.forEach((n) => playNote(extra, pan, stem.name, n.on, n.off - n.on, n.p))
     })
   const base = await extra.startRendering()
   const out = [base.getChannelData(0), base.getChannelData(1)]

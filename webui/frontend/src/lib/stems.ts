@@ -10,4 +10,4 @@ export const stemLabel = (name: string) => text.stems[name] ?? name
 
 /** Leakage from louder stems stays about 23 dB below the loudest one; Dettato invents notes in it. */
 export const isSilent = (stem: Stem, all: Stem[]) => stem.db < Math.max(-50, Math.max(...all.map((s) => s.db)) - 23)
-export const canNotate = (stem: Stem, all: Stem[]) => stem.name !== "drums" && !isSilent(stem, all)
+export const canNotate = (stem: Stem, all: Stem[]) => !isSilent(stem, all)

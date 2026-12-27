@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
 import { getJson, post, putJson, type Job, type Note, type RhythmData, type SongData } from "@/lib/api"
+import { mergeHits } from "@/lib/drums"
 import { clock } from "@/lib/format"
 import { Player, type Settings } from "@/lib/player"
 import { AS_DETECTED, Grid, type RhythmSettings } from "@/lib/rhythm"
@@ -54,14 +55,14 @@ function Lcd({ studio }: { studio: Studio }) {
   return (
     <dl className="order-first flex w-full justify-between gap-5 rounded-lg bg-[#17181b] px-4 py-1.5 md:order-none md:w-auto">
       {[
-        [text.position, <b ref={bar} className={cell} />],
-        [text.time, <b ref={time} className={cell} />],
-        [text.tempo, <b className={cell}>{grid.known ? Math.round(grid.bpm * settings.speed) : "–"}</b>],
-        [text.meter, <b className={cell}>{grid.known ? grid.meter : "–"}</b>],
-      ].map(([label, value]) => (
-        <div key={label as string} className="flex flex-col-reverse">
+        { label: text.position, ref: bar },
+        { label: text.time, ref: time },
+        { label: text.tempo, value: grid.known ? Math.round(grid.bpm * settings.speed) : "–" },
+        { label: text.meter, value: grid.known ? grid.meter : "–" },
+      ].map(({ label, ref, value }) => (
+        <div key={label} className="flex flex-col-reverse">
           <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="flex">{value}</dd>
+          <dd className="flex"><b ref={ref} className={cell}>{value}</b></dd>
         </div>
       ))}
     </dl>
@@ -78,7 +79,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   const [adjusting, setAdjusting] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [stem, setStem] = useState(() => {
-    const usable = song.stems.flatMap((s, i) => (canNotate(s, song.stems) ? [i] : []))
+    const usable = song.stems.flatMap((s, i) => (canNotate(s, song.stems) ? [i] : [])).sort((a, b) => Number(song.stems[a].name === "drums") - Number(song.stems[b].name === "drums"))
     return usable.find((i) => savedNotes[song.stems[i].name]) ?? usable[0] ?? 0
   })
   const grid = useMemo(() => new Grid(detected, rhythm, song.duration), [detected, rhythm, song.duration])
@@ -96,15 +97,14 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
       ...mix,
       speed: tab === "practice" ? mix.speed : 1,
       grid,
-      notes: song.stems.map((s) => notes[s.name]),
+      notes: song.stems.map((s) => (s.name === "drums" && notes.drums ? mergeHits(notes.drums, grid) : notes[s.name])),
       loop: loop.on ? { from: grid.barTime(clamp(loop.from)), to: grid.barTime(clamp(loop.to) + 1) } : null,
     }
   }, [mix, grid, notes, loop, tab, song.stems])
 
   const [player] = useState(() => new Player(song, settings))
   useEffect(() => {
-    player.onChange = () => setPlaying(player.playing)
-    player.onError = report(text.playFailed)
+    player.listen(() => setPlaying(player.playing), report(text.playFailed))
     return () => player.dispose()
   }, [player])
   useEffect(() => player.update(settings), [player, settings])

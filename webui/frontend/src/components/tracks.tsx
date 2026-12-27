@@ -156,13 +156,12 @@ export function Tracks({ studio, zoom, onNotes }: { studio: Studio; zoom: number
                 <span className="hidden w-11 md:inline">{text.volume}</span>
                 <Slider aria-label={`${text.volume}: ${label}`} min={0} max={1} step={0.02} value={[channel.volume]} onValueChange={([volume]) => setChannel(index, { volume })} />
               </div>
-              {canNotate(stem, song.stems) || stem.name === "drums" ? (
+              {canNotate(stem, song.stems) ? (
                 <Button
                   variant="secondary"
                   size="sm"
                   className="hidden md:inline-flex"
-                  disabled={stem.name === "drums"}
-                  title={stem.name === "drums" ? text.drumsLater : undefined}
+                  title={stem.name === "drums" ? text.experimental : undefined}
                   onClick={() => onNotes(index)}
                 >
                   <MusicIcon /> {text.stemNotes}

@@ -1,4 +1,5 @@
 import { api, type Note, type SongData } from "@/lib/api"
+import { hit } from "@/lib/drums"
 import type { Grid } from "@/lib/rhythm"
 
 const CHUNK = 4 // seconds, same as CHUNK_SECONDS in server.py
@@ -35,7 +36,7 @@ export function click(ctx: BaseAudioContext, to: AudioNode, at: number, accent: 
   return osc
 }
 
-export function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, pitch: number) {
+function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, pitch: number) {
   const osc = new OscillatorNode(ctx, { type: "triangle", frequency: 440 * 2 ** ((pitch - 69) / 12) })
   const gain = new GainNode(ctx, { gain: 0 })
   const end = at + Math.max(0.08, length)
@@ -48,6 +49,10 @@ export function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: n
   osc.stop(end + 0.03)
   return osc
 }
+
+/** One written note, as a drum or as a plain tone. */
+export const playNote = (ctx: BaseAudioContext, to: AudioNode, stem: string, at: number, length: number, pitch: number) =>
+  stem === "drums" ? hit(ctx, to, at, pitch) : [tone(ctx, to, at, length, pitch)]
 
 /** Stems arrive in 4 s slices; only the last few stay in memory. */
 export class Tape {
@@ -124,8 +129,8 @@ type Piece = { at: number; from: number; to: number; speed: number }
 /** Plays the stems, the found notes and the metronome from one clock. */
 export class Player {
   playing = false
-  onChange = () => {}
-  onError = (_error: unknown) => {}
+  private onChange = () => {}
+  private onError = (_error: unknown) => {}
   readonly tape: Tape
   private settings: Settings
   private position = 0
@@ -140,6 +145,11 @@ export class Player {
   constructor(song: SongData, settings: Settings) {
     this.tape = new Tape(song)
     this.settings = settings
+  }
+
+  listen(onChange: () => void, onError: (error: unknown) => void) {
+    this.onChange = onChange
+    this.onError = onError
   }
 
   /** Song time that is heard right now. */
@@ -305,7 +315,8 @@ export class Player {
         const place = (time: number) => when + (time - start) / pace
         this.settings.notes.forEach((notes, k) => {
           for (const n of notes ?? [])
-            if (n.on >= start && n.on < stop) this.keep(tone(ctx, this.strips[k].notes, place(n.on), (n.off - n.on) / pace, n.p))
+            if (n.on >= start && n.on < stop)
+              playNote(ctx, this.strips[k].notes, this.tape.song.stems[k].name, place(n.on), (n.off - n.on) / pace, n.p).forEach((s) => this.keep(s))
         })
         if (this.settings.grid.known)
           for (const c of this.settings.grid.clicks(start, stop)) this.keep(click(ctx, this.clicks!, Math.max(when, place(c.time)), c.accent))

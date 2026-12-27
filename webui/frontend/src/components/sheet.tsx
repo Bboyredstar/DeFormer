@@ -10,9 +10,9 @@ import { drawScreen } from "@/lib/verovio"
 /** Everything needed to print or export the notes of one stem. */
 export function makeScore(studio: Studio, stem: string) {
   const notes = studio.notes[stem] ?? []
-  const chords = quantize(notes, studio.grid)
+  const chords = quantize(notes, studio.grid, stem === "drums")
   const clef = chooseClef(stem, notes)
-  const fifths = findKey(notes)
+  const fifths = stem === "drums" ? 0 : findKey(notes)
   const { credit, name } = studio.job
   const line = credit && `${credit.artist}, ${credit.license}`
   return { chords, clef, fifths, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths }) }
@@ -178,6 +178,7 @@ export function Sheet(props: {
       <h2 className="text-center text-xl leading-tight font-semibold md:text-2xl">{name}</h2>
       <p className="mt-1 mb-3 text-center text-sm text-[#565a62]">
         {stemLabel(stem)}
+        {stem === "drums" && ` (${text.experimental.toLowerCase()})`}
         {credit && `, ${text.by(credit.artist)}, ${credit.license}`}
       </p>
       <div ref={frame} className="relative min-h-40">

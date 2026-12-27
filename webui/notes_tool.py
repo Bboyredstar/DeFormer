@@ -63,12 +63,27 @@ def unsure(wav, rate, on, off, pitch, name):
     return len(found) < 2 or abs(float(np.median(found)) - pitch) > 0.6
 
 
+# Dettato often writes one hit under two neighbouring General MIDI numbers (42 and 44, 38 and 40).
+KIT = {35: 36, 37: 38, 39: 38, 40: 38, 44: 42, 53: 51, 59: 51, 52: 49, 55: 49, 57: 49, 48: 50, 45: 47, 41: 43}
+KIT.update({n: n for n in (36, 38, 42, 46, 51, 49, 50, 47, 43)})
+
+
+def hits(tracks):
+    found = sorted((float(on), KIT[int(p)]) for t in tracks if t.is_drum for on, _, p, _ in t.notes if int(p) in KIT)
+    last, out = {}, []
+    for on, drum in found:
+        if on - last.get(drum, -1) > 0.045:
+            out.append({"on": round(on, 3), "off": round(on + 0.1, 3), "p": drum})
+            last[drum] = on
+    return out
+
+
 def notes(path, name):
     from dettato import Dettato
     result = Dettato.from_pretrained(device()).transcribe(path)
     wav, rate = sf.read(path, dtype="float32", always_2d=True)
-    wav, out = wav.mean(1), []
-    for track in result.tracks:
+    wav, out = wav.mean(1), hits(result.tracks) if name == "drums" else []
+    for track in [] if name == "drums" else result.tracks:
         if track.is_drum:
             continue
         for on, off, pitch, _ in track.notes:

@@ -1,11 +1,13 @@
 import type { Note } from "@/lib/api"
+import { drumOf, DRUMS } from "@/lib/drums"
 import type { Grid } from "@/lib/rhythm"
+import { text } from "@/lib/text"
 
 /** One moment of the staff. Positions and lengths are sixteenth notes; 0 is the start of bar 1. */
 export type Chord = { at: number; length: number; notes: Note[] }
 /** Where a drawn element stands, so the playhead can find it by id. */
 export type Mark = { id: string; at: number }
-export type Clef = { sign: "G" | "F"; line: number; octave: number }
+export type Clef = { sign: "G" | "F" | "percussion"; line: number; octave: number }
 
 const slot = (grid: Grid, time: number) => Math.round(grid.beatAt(time) * grid.unit)
 export const slotTime = (grid: Grid, at: number) => grid.timeAt(at / grid.unit)
@@ -13,7 +15,7 @@ export const noteLength = (grid: Grid, n: Note) => Math.max(1, slot(grid, n.off)
 export const barSize = (grid: Grid) => grid.perBar * grid.unit
 
 /** Puts free-time notes on the grid: one voice, chords share a length, tiny gaps are closed. */
-export function quantize(notes: Note[], grid: Grid): Chord[] {
+export function quantize(notes: Note[], grid: Grid, drums = false): Chord[] {
   const first = grid.firstBar * barSize(grid)
   const end = (grid.lastBar + 1) * barSize(grid)
   const slots = new Map<number, Note[]>()
@@ -28,6 +30,12 @@ export function quantize(notes: Note[], grid: Grid): Chord[] {
     const chord = slots.get(at)!.sort((a, b) => a.p - b.p)
     const lengths = chord.map((n) => noteLength(grid, n)).sort((a, b) => a - b)
     const room = (starts[i + 1] ?? end) - at
+    if (drums) {
+      // Hits have no length of their own: write them up to the next hit, but never across a beat.
+      const group = grid.unit === 2 ? 6 : 4
+      const most = Math.min(room, group - (((at % group) + group) % group))
+      return { at, notes: chord, length: most === 5 ? 4 : most }
+    }
     const wanted = lengths[lengths.length >> 1]
     return { at, notes: chord, length: room < wanted || (room - wanted === 1 && !chord.some((n) => n.exact)) ? room : wanted }
   })
@@ -66,6 +74,7 @@ export const pitchAtStep = (step: number, fifths: number) =>
   12 * (Math.floor(step / 7) + 1) + NATURAL[((step % 7) + 7) % 7] + keyAlter(((step % 7) + 7) % 7, fifths)
 
 export function chooseClef(stem: string, notes: Note[]): Clef {
+  if (stem === "drums") return { sign: "percussion", line: 2, octave: 0 }
   if (stem === "bass") return { sign: "F", line: 4, octave: -1 }
   if (stem.endsWith("guitar")) return { sign: "G", line: 2, octave: -1 }
   const pitches = notes.map((n) => n.p).sort((a, b) => a - b)
@@ -74,7 +83,7 @@ export function chooseClef(stem: string, notes: Note[]): Clef {
   return stem === "vocals" ? { sign: "G", line: 2, octave: -1 } : { sign: "F", line: 4, octave: 0 }
 }
 /** Staff position of the bottom line, counted like pitchAtStep. */
-export const bottomStep = (clef: Clef) => (clef.sign === "G" ? 4 * 7 + 2 : 2 * 7 + 4) + clef.octave * 7
+export const bottomStep = (clef: Clef) => (clef.sign !== "F" ? 4 * 7 + 2 : 2 * 7 + 4) + clef.octave * 7
 
 const TYPES: Record<number, [string, boolean]> = {
   16: ["whole", false], 12: ["half", true], 8: ["half", false], 6: ["quarter", true], 4: ["quarter", false],
@@ -103,6 +112,7 @@ type Printed = { at: number; length: number; chord: Chord | null; start: boolean
 
 export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number }) {
   const { clef, fifths } = info
+  const drums = clef.sign === "percussion"
   const size = barSize(grid)
   const compound = grid.meter === "6/8"
   const [beats, type] = grid.meter.split("/")
@@ -159,6 +169,14 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
       }
       return item.chord.notes
         .map((n, k) => {
+          if (drums) {
+            const drum = drumOf(n.p)
+            return (
+              `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
+              `${tail}<instrument id="P1-I${drum.midi}"/>${shape}<stem>up</stem>${drum.head ? `<notehead>${drum.head}</notehead>` : ""}` +
+              `${k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")}</note>`
+            )
+          }
           const { step, alter, octave } = spell(n.p, fifths)
           const line = octave * 7 + step
           const sign = item.stop || (seen.get(line) ?? keyAlter(step, fifths)) === alter ? "" : ["flat", "natural", "sharp"][alter + 1]
@@ -182,16 +200,21 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
         : ""
     bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${body.join("")}${bar === grid.lastBar ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>' : ""}</measure>`)
   }
+  const kit = drums
+    ? DRUMS.map((d) => `<score-instrument id="P1-I${d.midi}"><instrument-name>${escape(text.drums[d.midi])}</instrument-name></score-instrument>`).join("") +
+      DRUMS.map((d) => `<midi-instrument id="P1-I${d.midi}"><midi-channel>10</midi-channel><midi-unpitched>${d.midi + 1}</midi-unpitched></midi-instrument>`).join("")
+    : ""
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n` +
     `<score-partwise version="4.0"><work><work-title>${escape(info.title)}</work-title></work>` +
     `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>` +
-    `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name></score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
+    `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name>${kit}</score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
   return { xml, marks }
 }
 
 /** MIDI file whose tempo follows the grid, so bars line up in any DAW. */
-export function midi(notes: Note[], grid: Grid, name: string, program: number) {
+export function midi(notes: Note[], grid: Grid, name: string, program: number | "drums") {
+  const channel = program === "drums" ? 9 : 0
   const TICKS = 480
   const perBeat = (TICKS * grid.unit) / 4
   const origin = grid.firstBar * grid.perBar
@@ -201,14 +224,14 @@ export function midi(notes: Note[], grid: Grid, name: string, program: number) {
   const [beats, type] = grid.meter.split("/").map(Number)
   events.push({ at: 0, order: 0, bytes: [0xff, 3, ascii.length, ...ascii] })
   events.push({ at: 0, order: 0, bytes: [0xff, 0x58, 4, beats, Math.log2(type), 24, 8] })
-  events.push({ at: 0, order: 0, bytes: [0xc0, program] })
+  if (program !== "drums") events.push({ at: 0, order: 0, bytes: [0xc0, program] })
   for (let b = origin; b < (grid.lastBar + 1) * grid.perBar; b++) {
     const micro = Math.round(((grid.timeAt(b + 1) - grid.timeAt(b)) * 1e6 * 4) / grid.unit)
     events.push({ at: (b - origin) * perBeat, order: 1, bytes: [0xff, 0x51, 3, (micro >> 16) & 255, (micro >> 8) & 255, micro & 255] })
   }
   for (const n of notes) {
     const on = tick(n.on)
-    events.push({ at: on, order: 3, bytes: [0x90, n.p, 90] }, { at: Math.max(on + 20, tick(n.off)), order: 2, bytes: [0x80, n.p, 0] })
+    events.push({ at: on, order: 3, bytes: [0x90 | channel, n.p, 90] }, { at: Math.max(on + 20, tick(n.off)), order: 2, bytes: [0x80 | channel, n.p, 0] })
   }
   events.sort((a, b) => a.at - b.at || a.order - b.order)
   const track: number[] = []
