@@ -12,6 +12,7 @@ import traceback
 import uuid
 import zipfile
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -20,6 +21,7 @@ import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from deformer import Separator, load_model, read_audio, write_audio
@@ -29,8 +31,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CHECKPOINT = Path(os.environ.get("DEFORMER_CKPT", ROOT / "checkpoints" / "deformer_s.pt"))
 JOBS_DIR = Path(os.environ.get("DEFORMER_JOBS", ROOT / "data" / "webui"))
 PORT = int(os.environ.get("PORT", 7860))
+# Folder with the Dettato and Beat This! checkouts, their weights and a .venv of their own.
+NOTES_HOME = Path(os.environ.get("NOTES_HOME", ROOT.parent / "notes-trial"))
 CHUNK_SECONDS = 4
-PEAKS = 800
+RIGHTS_VERSION = "2026-12-28"           # wording of the rights checkbox the user agreed to
 ACTIVE = ("queued", "running")
 
 jobs, todo, lock = {}, queue.Queue(), threading.Lock()
@@ -51,7 +55,10 @@ def load_jobs():
     for path in JOBS_DIR.glob("*/job.json"):
         job = json.loads(path.read_text())
         if job["status"] in ACTIVE:
-            job.update(status="error", error="Сервер был остановлен во время обработки. Загрузите песню ещё раз.")
+            job.update(status="error", error="The server stopped while this song was being processed.")
+        for key, state in list(job.get("tasks", {}).items()):
+            if state in ACTIVE:
+                job["tasks"][key] = "error"
         jobs[job["id"]] = job
 
 
@@ -61,18 +68,19 @@ def decode(path):
         return read_audio(path)
     except sf.LibsndfileError:
         if not shutil.which("afconvert"):
-            raise ValueError("Не удалось прочитать файл. Подойдут MP3, WAV, FLAC, OGG и AIFF.")
+            raise ValueError("This file could not be read. Use MP3, WAV, FLAC, OGG or AIFF.")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "audio.wav"
         done = subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEF32", str(path), str(out)], capture_output=True)
         if done.returncode:
-            raise ValueError("Не удалось прочитать файл. Подойдут MP3, M4A, WAV, FLAC, OGG и AIFF.")
+            raise ValueError("This file could not be read. Use MP3, M4A, WAV, FLAC, OGG or AIFF.")
         return read_audio(out)
 
 
-def peaks(wav):
+def peaks(wav, rate):
     mono = wav.abs().amax(0).numpy()
-    return [round(float(part.max()), 3) if len(part) else 0.0 for part in np.array_split(mono, PEAKS)]
+    count = min(12000, max(800, int(len(mono) / rate * 60)))
+    return [round(float(part.max()), 3) if len(part) else 0.0 for part in np.array_split(mono, count)]
 
 
 def get_separator():
@@ -90,7 +98,7 @@ def process(job, separator):
     first = int(job["start"] * rate)
     wav = wav[:, first:first + int(job["length"] * rate)] if job["length"] else wav[:, first:]
     if wav.shape[-1] < rate // 10:
-        raise ValueError("Начало фрагмента позже конца песни. Укажите более раннее начало.")
+        raise ValueError("The start is after the end of the song. Choose an earlier start.")
     if wav.shape[0] == 1:
         wav = wav.repeat(2, 1)
 
@@ -116,19 +124,50 @@ def process(job, separator):
         hook.remove()
 
     if not all(stem.isfinite().all() for stem in stems.values()):
-        raise RuntimeError("Модель вернула некорректный звук. Попробуйте другой фрагмент.")
+        raise RuntimeError("The model returned broken audio. Try another part of the song.")
     write_audio(folder / "mix.flac", wav, rate, "PCM_24")
-    job["mix_peaks"], job["stems"] = peaks(wav), []
+    job["stems"] = []
     for name, stem in stems.items():
         write_audio(folder / f"{name}.flac", stem, rate, "PCM_24")
         rms = float(stem.pow(2).mean().sqrt())
-        job["stems"].append({"name": name, "db": round(20 * math.log10(rms + 1e-9), 1), "peaks": peaks(stem)})
+        job["stems"].append({"name": name, "db": round(20 * math.log10(rms + 1e-9), 1), "peaks": peaks(stem, rate)})
+
+
+def run_task(job, task):
+    """Detect the rhythm ("rhythm") or the notes of one stem ("notes:bass") in the notes environment."""
+    folder, (kind, _, stem) = JOBS_DIR / job["id"], task.partition(":")
+    target = folder / (f"notes-{stem}.json" if stem else "rhythm.json")
+    fresh = target.with_suffix(".new")
+    source = folder / f"{stem or 'mix'}.flac"
+    command = [NOTES_HOME / ".venv" / "bin" / "python", Path(__file__).parent / "notes_tool.py", kind, source, fresh, stem]
+    done = subprocess.run([str(part) for part in command], cwd=NOTES_HOME, capture_output=True, text=True, timeout=1800)
+    if done.returncode:
+        print(done.stderr[-2000:], flush=True)
+        raise RuntimeError("detection failed")
+    fresh.replace(target)
+
+
+def request_task(job, task):
+    if job.setdefault("tasks", {}).get(task) not in ACTIVE:
+        job["tasks"][task] = "queued"
+        todo.put((job["id"], task))
 
 
 def worker():
     separator = None
     while True:
-        job = jobs.get(todo.get())
+        job_id, task = todo.get()
+        job = jobs.get(job_id)
+        if job and task:
+            job["tasks"][task] = "running"
+            try:
+                run_task(job, task)
+                job["tasks"][task] = "done"
+            except Exception:
+                traceback.print_exc()
+                job["tasks"][task] = "error"
+            save(job)
+            continue
         if job is None or job["status"] != "queued":
             continue
         job["status"] = "running"
@@ -136,13 +175,15 @@ def worker():
             separator = separator or get_separator()
             process(job, separator)
             job["status"] = "done"
+            if NOTES_HOME.exists():
+                request_task(job, "rhythm")
         except Cancelled:
             job["status"] = "cancelled"
         except ValueError as e:
             job.update(status="error", error=str(e))
         except Exception as e:
             traceback.print_exc()
-            job.update(status="error", error=f"Обработка не удалась: {e}")
+            job.update(status="error", error=f"Processing failed: {e}")
         save(job)
 
 
@@ -153,7 +194,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 
 def find(job_id):
     if job_id not in jobs:
-        raise HTTPException(404, "Песня не найдена")
+        raise HTTPException(404, "Song not found")
     return jobs[job_id]
 
 
@@ -170,18 +211,117 @@ def get_job(job_id: str):
 
 @app.post("/api/jobs")
 def create_job(file: UploadFile = File(...), start: float = Form(0, ge=0), length: float = Form(0, ge=0),
-               overlap: float = Form(0.25, ge=0, le=0.75)):
+               overlap: float = Form(0.25, ge=0, le=0.75), rights: bool = Form(False)):
+    if not rights:
+        raise HTTPException(400, "Confirm that you are allowed to process this song")
     job_id, name = uuid.uuid4().hex, Path(file.filename or "song").name
     folder = JOBS_DIR / job_id
     folder.mkdir(parents=True)
     with open(folder / f"source{Path(name).suffix}", "wb") as out:
         shutil.copyfileobj(file.file, out)
     job = {"id": job_id, "name": name, "created": time.time(), "status": "queued", "start": start,
-           "length": length, "overlap": overlap, "done": 0, "windows": 0}
+           "length": length, "overlap": overlap, "done": 0, "windows": 0,
+           "rights": {"accepted": time.time(), "version": RIGHTS_VERSION}}
     jobs[job_id] = job
     save(job)
-    todo.put(job_id)
+    todo.put((job_id, None))
     return job
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry(job_id: str):
+    """Process the stored upload again, so a failed or stopped song needs no second upload."""
+    job = find(job_id)
+    if job["status"] not in ("error", "cancelled"):
+        raise HTTPException(409, "Only a failed or stopped song can be retried")
+    job.update(status="queued", done=0, windows=0, created=time.time())
+    job.pop("error", None)
+    job.pop("cancel", None)
+    save(job)
+    todo.put((job_id, None))
+    return job
+
+
+def stem_of(job, name):
+    if job["status"] != "done" or name not in [s["name"] for s in job["stems"]]:
+        raise HTTPException(404, "Stem not found")
+    return name
+
+
+def read_json(path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def write_json(path, data):
+    fresh = path.with_suffix(".new")
+    fresh.write_text(json.dumps(data))
+    fresh.replace(path)
+
+
+class RhythmSettings(BaseModel):
+    """What the user changed; the detected beats are never overwritten."""
+    tempo: Literal[0.5, 1, 2] = 1
+    bpm: float | None = Field(None, ge=30, le=300)
+    meter: Literal["4/4", "3/4", "2/4", "6/8"] | None = None
+    shift: int = Field(0, ge=-12, le=12)
+
+
+class Note(BaseModel):
+    id: int
+    on: float = Field(ge=0)
+    off: float = Field(gt=0)
+    p: int = Field(ge=0, le=127)
+    low: bool = False
+    exact: bool = False
+
+
+class Notes(BaseModel):
+    notes: list[Note] = Field(max_length=20000)
+
+
+@app.get("/api/jobs/{job_id}/rhythm")
+def get_rhythm(job_id: str):
+    find(job_id)
+    folder = JOBS_DIR / job_id
+    return {"detected": read_json(folder / "rhythm.json"), "settings": read_json(folder / "rhythm-settings.json")}
+
+
+@app.put("/api/jobs/{job_id}/rhythm")
+def put_rhythm(job_id: str, settings: RhythmSettings):
+    find(job_id)
+    write_json(JOBS_DIR / job_id / "rhythm-settings.json", settings.model_dump())
+    return {}
+
+
+@app.get("/api/jobs/{job_id}/notes")
+def get_notes(job_id: str):
+    find(job_id)
+    paths = sorted((JOBS_DIR / job_id).glob("notes-*.json"))
+    return {p.stem.removeprefix("notes-"): read_json(p)["notes"] for p in paths}
+
+
+@app.put("/api/jobs/{job_id}/notes/{name}")
+def put_notes(job_id: str, name: str, notes: Notes):
+    stem_of(find(job_id), name)
+    write_json(JOBS_DIR / job_id / f"notes-{name}.json", notes.model_dump())
+    return {}
+
+
+@app.post("/api/jobs/{job_id}/detect/{task}")
+def detect(job_id: str, task: str):
+    """Start "rhythm" or "notes:<stem>" in the background; its state is in the job's "tasks"."""
+    job = find(job_id)
+    if job["status"] != "done":
+        raise HTTPException(409, "Split the song into stems first")
+    kind, _, stem = task.partition(":")
+    if kind == "notes":
+        stem_of(job, stem)
+    elif task != "rhythm":
+        raise HTTPException(404)
+    if not NOTES_HOME.exists():
+        raise HTTPException(503, "Note detection is not installed on this computer")
+    request_task(job, task)
+    return job["tasks"]
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -197,7 +337,9 @@ def cancel(job_id: str):
 @app.delete("/api/jobs/{job_id}")
 def delete(job_id: str):
     if find(job_id)["status"] in ACTIVE:
-        raise HTTPException(409, "Сначала остановите обработку")
+        raise HTTPException(409, "Stop the processing first")
+    if any(state in ACTIVE for state in jobs[job_id].get("tasks", {}).values()):
+        raise HTTPException(409, "Wait until the notes are ready")
     del jobs[job_id]
     shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
     return {}
@@ -242,7 +384,7 @@ app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True
 
 if __name__ == "__main__":
     if not CHECKPOINT.exists():
-        raise SystemExit(f"Нет файла модели: {CHECKPOINT}")
+        raise SystemExit(f"Model file not found: {CHECKPOINT}")
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     load_jobs()
     threading.Thread(target=worker, daemon=True).start()
