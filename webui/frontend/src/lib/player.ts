@@ -1,122 +1,325 @@
-import { api, type SongData } from "@/lib/api"
+import { api, type Note, type SongData } from "@/lib/api"
+import type { Grid } from "@/lib/rhythm"
 
 const CHUNK = 4 // seconds, same as CHUNK_SECONDS in server.py
+const HOP = 1024 // samples; half of the time-stretch window
+const SEARCH = 480 // samples the stretcher may move a window to keep the waves aligned
+const AHEAD = 0.7 // seconds of sound prepared in advance
 
-/** Plays all stems in sync: 4 s slices are scheduled ahead on one audio clock, so memory stays small. */
+export type Source = "recording" | "notes" | "both"
+export type Channel = { volume: number; pan: number; muted: boolean; solo: boolean; source: Source }
+export type Settings = {
+  channels: Channel[]
+  notes: (Note[] | undefined)[]
+  grid: Grid
+  metronome: boolean
+  metronomeVolume: number
+  countIn: boolean
+  loop: { from: number; to: number } | null
+  speed: number
+}
+
+export const audibleLevel = (all: Channel[], i: number) =>
+  (all.some((c) => c.solo) ? all[i].solo : !all[i].muted) ? all[i].volume : 0
+
+const RISE = Float32Array.from({ length: HOP }, (_, i) => 0.5 - 0.5 * Math.cos((Math.PI * (i + 0.5)) / HOP))
+
+export function click(ctx: BaseAudioContext, to: AudioNode, at: number, accent: boolean) {
+  const osc = new OscillatorNode(ctx, { type: "square", frequency: accent ? 1760 : 1180 })
+  const gain = new GainNode(ctx, { gain: 0 })
+  gain.gain.setValueAtTime(accent ? 0.4 : 0.22, at)
+  gain.gain.exponentialRampToValueAtTime(0.001, at + 0.05)
+  osc.connect(gain).connect(to)
+  osc.start(at)
+  osc.stop(at + 0.06)
+  return osc
+}
+
+export function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, pitch: number) {
+  const osc = new OscillatorNode(ctx, { type: "triangle", frequency: 440 * 2 ** ((pitch - 69) / 12) })
+  const gain = new GainNode(ctx, { gain: 0 })
+  const end = at + Math.max(0.08, length)
+  gain.gain.setValueAtTime(0, at)
+  gain.gain.linearRampToValueAtTime(0.28, at + 0.008)
+  gain.gain.exponentialRampToValueAtTime(0.09, end)
+  gain.gain.linearRampToValueAtTime(0, end + 0.02)
+  osc.connect(gain).connect(to)
+  osc.start(at)
+  osc.stop(end + 0.03)
+  return osc
+}
+
+/** Stems arrive in 4 s slices; only the last few stay in memory. */
+export class Tape {
+  readonly song: SongData
+  private slices = new Map<number, Promise<Int16Array>>()
+  constructor(song: SongData) {
+    this.song = song
+  }
+  get length() {
+    return Math.round(this.song.duration * this.song.rate)
+  }
+  slice(i: number) {
+    let slice = this.slices.get(i)
+    if (!slice) {
+      slice = api(`/${this.song.id}/chunk/${i}`).then(async (r) => new Int16Array(await r.arrayBuffer()))
+      slice.catch(() => this.slices.delete(i))
+    }
+    this.slices.delete(i)
+    this.slices.set(i, slice)
+    if (this.slices.size > 8) this.slices.delete(this.slices.keys().next().value!)
+    return slice
+  }
+  /** Samples [from, to) as [stem][channel]; silence outside the song. */
+  async read(from: number, to: number) {
+    const { rate, stems } = this.song
+    const size = CHUNK * rate
+    const out = stems.map(() => [new Float32Array(to - from), new Float32Array(to - from)])
+    const first = Math.max(0, Math.floor(from / size))
+    const last = Math.floor((Math.min(to, this.length) - 1) / size)
+    for (let i = first; i <= last; i++) {
+      const pcm = await this.slice(i)
+      const frames = pcm.length / stems.length / 2
+      const a = Math.max(from, i * size)
+      const b = Math.min(to, i * size + frames)
+      for (let k = 0; k < stems.length; k++)
+        for (let c = 0; c < 2; c++) {
+          const target = out[k][c]
+          for (let s = a, p = (k * frames + a - i * size) * 2 + c; s < b; s++, p += 2) target[s - from] = pcm[p] / 32768
+        }
+    }
+    return out
+  }
+}
+
+/** Finds how far to move the next window so that it continues the previous one in phase. */
+function align(data: Float32Array[][], wanted: number, next: number) {
+  const mono = (i: number) => {
+    let sum = 0
+    for (const stem of data) sum += stem[0][i] + stem[1][i]
+    return sum
+  }
+  const target = Float32Array.from({ length: HOP / 4 }, (_, i) => mono(wanted + i * 4))
+  const area = Float32Array.from({ length: (2 * SEARCH + HOP) / 4 }, (_, i) => mono(next - SEARCH + i * 4))
+  let best = 0
+  let top = -Infinity
+  for (let d = 0; d <= (2 * SEARCH) / 4; d++) {
+    let dot = 0
+    let power = 1e-6
+    for (let i = 0; i < target.length; i++) {
+      dot += target[i] * area[d + i]
+      power += area[d + i] ** 2
+    }
+    const score = dot / Math.sqrt(power)
+    if (score > top) {
+      top = score
+      best = d
+    }
+  }
+  return best * 4 - SEARCH
+}
+
+type Piece = { at: number; from: number; to: number; speed: number }
+
+/** Plays the stems, the found notes and the metronome from one clock. */
 export class Player {
   playing = false
   onChange = () => {}
   onError = (_error: unknown) => {}
-  private song: SongData
+  readonly tape: Tape
+  private settings: Settings
   private position = 0
   private ctx?: AudioContext
-  private gains: GainNode[] = []
-  private audible: boolean[]
-  private nodes = new Set<AudioBufferSourceNode>()
+  private strips: { recording: GainNode; notes: GainNode; pan: StereoPannerNode; level: GainNode }[] = []
+  private clicks?: GainNode
+  private counter?: GainNode
+  private nodes = new Set<AudioScheduledSourceNode>()
+  private pieces: Piece[] = []
   private run = 0
-  private origin: number | null = null // audio-clock time of song position 0
 
-  constructor(song: SongData) {
-    this.song = song
-    this.audible = song.stems.map(() => true)
+  constructor(song: SongData, settings: Settings) {
+    this.tape = new Tape(song)
+    this.settings = settings
   }
 
+  /** Song time that is heard right now. */
   get time() {
-    if (!this.playing || this.origin === null) return this.position
-    const now = Math.max(this.position, this.ctx!.currentTime - this.origin)
-    if (now < this.song.duration) return now
-    this.halt()
-    this.position = 0
-    this.onChange()
-    return 0
+    if (!this.playing || !this.ctx) return this.position
+    const now = this.ctx.currentTime
+    const piece = this.pieces.findLast((p) => p.at <= now)
+    return piece ? Math.min(piece.to, piece.from + (now - piece.at) * piece.speed) : this.position
   }
 
-  setAudible(audible: boolean[]) {
-    this.audible = audible
-    this.gains.forEach((g, i) => g.gain.setTargetAtTime(audible[i] ? 1 : 0, this.ctx!.currentTime, 0.01))
+  update(settings: Settings) {
+    const old = this.settings
+    this.settings = settings
+    this.apply()
+    const loopMoved = settings.loop?.from !== old.loop?.from || settings.loop?.to !== old.loop?.to
+    if (this.playing && (settings.speed !== old.speed || settings.grid !== old.grid || loopMoved))
+      this.seek(this.time)
   }
 
   toggle() {
     if (this.playing) this.pause()
-    else void this.play()
+    else void this.play(this.settings.countIn)
   }
-
   pause() {
     this.position = this.time
     this.halt()
     this.onChange()
   }
-
   seek(time: number) {
     const resume = this.playing
     this.halt()
-    this.position = Math.min(Math.max(0, time), this.song.duration)
-    if (resume) void this.play()
+    this.position = Math.min(Math.max(0, time), this.tape.song.duration)
+    if (resume) void this.play(false)
+    else this.onChange()
   }
-
   dispose() {
     this.halt()
     void this.ctx?.close()
     this.ctx = undefined
-    this.gains = []
+    this.strips = []
   }
 
   private halt() {
     this.run++
-    this.nodes.forEach((n) => {
-      n.onended = null
-      n.stop()
-    })
+    this.nodes.forEach((n) => n.stop())
     this.nodes.clear()
+    this.pieces = []
     this.playing = false
-    this.origin = null
   }
 
-  private async play() {
-    const { duration, rate, stems, id } = this.song
-    if (!this.ctx) {
-      const created = new AudioContext()
-      this.ctx = created
-      this.gains = stems.map(() => {
-        const gain = created.createGain()
-        gain.connect(created.destination)
-        return gain
-      })
-    }
-    const ctx = this.ctx
+  private keep(node: AudioScheduledSourceNode) {
+    this.nodes.add(node)
+    node.onended = () => this.nodes.delete(node)
+  }
+
+  private apply() {
+    const { ctx, settings } = this
+    if (!ctx) return
+    this.strips.forEach((s, i) => {
+      const channel = settings.channels[i]
+      const to = (param: AudioParam, value: number) => param.setTargetAtTime(value, ctx.currentTime, 0.012)
+      to(s.level.gain, audibleLevel(settings.channels, i))
+      to(s.pan.pan, channel.pan)
+      to(s.recording.gain, channel.source === "notes" ? 0 : 1)
+      to(s.notes.gain, channel.source === "recording" ? 0 : 1)
+    })
+    this.clicks!.gain.setTargetAtTime(settings.metronome ? settings.metronomeVolume : 0, ctx.currentTime, 0.012)
+    this.counter!.gain.setTargetAtTime(settings.metronomeVolume, ctx.currentTime, 0.012)
+  }
+
+  private open() {
+    // Same rate as the recording: neighbouring pieces then join without resampling clicks.
+    const ctx = new AudioContext({ sampleRate: this.tape.song.rate })
+    this.ctx = ctx
+    this.strips = this.tape.song.stems.map(() => {
+      const strip = { recording: ctx.createGain(), notes: ctx.createGain(), pan: ctx.createStereoPanner(), level: ctx.createGain() }
+      strip.recording.connect(strip.pan)
+      strip.notes.connect(strip.pan)
+      strip.pan.connect(strip.level).connect(ctx.destination)
+      return strip
+    })
+    this.clicks = new GainNode(ctx, { gain: 0 })
+    this.clicks.connect(ctx.destination)
+    this.counter = ctx.createGain()
+    this.counter.connect(ctx.destination)
+    return ctx
+  }
+
+  private async play(countIn: boolean) {
+    const ctx = this.ctx ?? this.open()
     void ctx.resume()
-    this.setAudible(this.audible)
-    if (this.position >= duration - 0.05) this.position = 0
-    const from = this.position
+    this.apply()
+    const { rate } = this.tape.song
+    const { loop, speed, grid } = this.settings
+    const end = this.tape.length
+    const [a, z] = loop ? [Math.round(loop.from * rate), Math.min(end, Math.round(loop.to * rate))] : [0, end]
+    if (this.position >= this.tape.song.duration - 0.05) this.position = 0
+    if (loop && (this.position < loop.from - 0.01 || this.position >= loop.to - 0.02)) this.position = loop.from
+    let from = Math.round(this.position * rate)
+    let last: number | null = null // where the previous stretch window was taken from
     const run = ++this.run
     this.playing = true
     this.onChange()
     try {
-      for (let i = Math.floor(from / CHUNK); i * CHUNK < duration; i++) {
-        while (this.origin !== null && i * CHUNK - this.time > 6) {
-          await new Promise((r) => setTimeout(r, 250))
+      await this.tape.read(from, from + 1)
+      if (run !== this.run) return
+      let at = Math.ceil((ctx.currentTime + 0.08) * rate) // in samples of the audio clock
+      if (countIn) {
+        const beat = Math.round((60 / grid.bpm / speed) * rate)
+        for (let i = 0; i < grid.perBar; i++) this.keep(click(ctx, this.counter!, (at + i * beat) / rate, i === 0))
+        at += grid.perBar * beat
+      }
+      while (from < end) {
+        while (at / rate - ctx.currentTime > AHEAD) {
+          await new Promise((r) => setTimeout(r, 60))
           if (run !== this.run) return
         }
-        const pcm = new Int16Array(await (await api(`/${id}/chunk/${i}`)).arrayBuffer())
-        if (run !== this.run) return
-        this.origin ??= ctx.currentTime + 0.08 - from
-        const frames = pcm.length / stems.length / 2
-        const start = this.origin + i * CHUNK
-        const skip = Math.max(0, from - i * CHUNK, ctx.currentTime + 0.02 - start)
-        if (skip * rate >= frames) continue
-        stems.forEach((_, k) => {
-          const buffer = ctx.createBuffer(2, frames, rate)
-          for (let c = 0; c < 2; c++) {
-            const out = buffer.getChannelData(c)
-            for (let f = 0, p = k * frames * 2 + c; f < frames; f++, p += 2) out[f] = pcm[p] / 32768
+        let to: number
+        let length: number
+        let sound: Float32Array<ArrayBuffer>[][]
+        if (speed === 1) {
+          to = Math.min(z, from + rate / 2)
+          length = to - from
+          sound = await this.tape.read(from, to)
+        } else {
+          const step = HOP * speed
+          const hops = Math.max(1, Math.min(20, Math.round((z - from) / step)))
+          to = Math.min(z, Math.round(from + hops * step))
+          length = hops * HOP
+          const low = Math.min(from, last ?? from) - SEARCH - HOP
+          const data = await this.tape.read(low, Math.max(to, (last ?? 0) + HOP) + 3 * HOP + SEARCH)
+          sound = data.map(() => [new Float32Array(length), new Float32Array(length)])
+          for (let h = 0; h < hops; h++) {
+            const place = Math.round(from + h * step)
+            const jump = last === null || Math.abs(place - last - step) > 4 * HOP
+            const take: number = jump ? place : place + align(data, last! + HOP - low, place - low)
+            for (let k = 0; k < data.length; k++)
+              for (let c = 0; c < 2; c++) {
+                const source = data[k][c]
+                const target = sound[k][c]
+                for (let i = 0; i < HOP; i++) {
+                  const before = jump ? 0 : source[last! + HOP - low + i] * (1 - RISE[i])
+                  target[h * HOP + i] = before + source[take - low + i] * RISE[i]
+                }
+              }
+            last = take
           }
+        }
+        if (run !== this.run) return
+        at = Math.max(at, Math.ceil((ctx.currentTime + 0.02) * rate))
+        const when = at / rate
+        sound.forEach((channels, k) => {
+          const buffer = ctx.createBuffer(2, length, rate)
+          channels.forEach((data, c) => buffer.copyToChannel(data, c))
           const node = new AudioBufferSourceNode(ctx, { buffer })
-          node.connect(this.gains[k])
-          node.start(start + skip, skip)
-          node.onended = () => this.nodes.delete(node)
-          this.nodes.add(node)
+          node.connect(this.strips[k].recording)
+          node.start(when)
+          this.keep(node)
         })
+        const pace = (to - from) / length
+        const start = from / rate
+        const stop = to / rate
+        const place = (time: number) => when + (time - start) / pace
+        this.settings.notes.forEach((notes, k) => {
+          for (const n of notes ?? [])
+            if (n.on >= start && n.on < stop) this.keep(tone(ctx, this.strips[k].notes, place(n.on), (n.off - n.on) / pace, n.p))
+        })
+        if (this.settings.grid.known)
+          for (const c of this.settings.grid.clicks(start, stop)) this.keep(click(ctx, this.clicks!, Math.max(when, place(c.time)), c.accent))
+        this.pieces.push({ at: when, from: start, to: stop, speed: pace })
+        if (this.pieces.length > 40) this.pieces.shift()
+        at += length
+        from = to
+        if (loop && from >= z) from = a
       }
+      await new Promise((r) => setTimeout(r, Math.max(0, (at / rate - ctx.currentTime) * 1000)))
+      if (run !== this.run) return
+      this.halt()
+      this.position = 0
+      this.onChange()
     } catch (error) {
       if (run !== this.run) return
       this.pause()

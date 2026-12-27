@@ -1,0 +1,27 @@
+import type { VerovioToolkit } from "verovio/esm"
+
+let toolkit: Promise<VerovioToolkit> | undefined
+
+/** The engraver is several megabytes, so it loads when the first sheet opens. */
+const load = () =>
+  (toolkit ??= Promise.all([import("verovio/wasm"), import("verovio/esm")]).then(
+    async ([module, { VerovioToolkit }]) => new VerovioToolkit(await module.default())
+  ))
+
+const COMMON = { header: "none", footer: "none", mnumInterval: 1, pageMarginLeft: 40, pageMarginRight: 10, pageMarginTop: 20, pageMarginBottom: 20 } as const
+
+/** One tall picture that fits the given width in pixels. */
+export async function drawScreen(xml: string, width: number, scale: number) {
+  const tk = await load()
+  tk.setOptions({ ...COMMON, scale, pageWidth: Math.max(400, Math.round((width * 100) / scale)), pageHeight: 60000, adjustPageHeight: true, svgViewBox: false })
+  tk.loadData(xml)
+  return tk.renderToSVG(1)
+}
+
+/** A4 pages for printing. */
+export async function drawPages(xml: string) {
+  const tk = await load()
+  tk.setOptions({ ...COMMON, scale: 100, pageWidth: 2100, pageHeight: 2750, adjustPageHeight: false, svgViewBox: true })
+  tk.loadData(xml)
+  return Array.from({ length: tk.getPageCount() }, (_, i) => tk.renderToSVG(i + 1))
+}

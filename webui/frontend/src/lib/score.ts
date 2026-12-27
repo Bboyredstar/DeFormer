@@ -1,0 +1,226 @@
+import type { Note } from "@/lib/api"
+import type { Grid } from "@/lib/rhythm"
+
+/** One moment of the staff. Positions and lengths are sixteenth notes; 0 is the start of bar 1. */
+export type Chord = { at: number; length: number; notes: Note[] }
+/** Where a drawn element stands, so the playhead can find it by id. */
+export type Mark = { id: string; at: number }
+export type Clef = { sign: "G" | "F"; line: number; octave: number }
+
+const slot = (grid: Grid, time: number) => Math.round(grid.beatAt(time) * grid.unit)
+export const slotTime = (grid: Grid, at: number) => grid.timeAt(at / grid.unit)
+export const noteLength = (grid: Grid, n: Note) => Math.max(1, slot(grid, n.off) - slot(grid, n.on))
+export const barSize = (grid: Grid) => grid.perBar * grid.unit
+
+/** Puts free-time notes on the grid: one voice, chords share a length, tiny gaps are closed. */
+export function quantize(notes: Note[], grid: Grid): Chord[] {
+  const first = grid.firstBar * barSize(grid)
+  const end = (grid.lastBar + 1) * barSize(grid)
+  const slots = new Map<number, Note[]>()
+  for (const n of notes) {
+    const at = Math.min(end - 1, Math.max(first, slot(grid, n.on)))
+    const chord = slots.get(at) ?? []
+    if (!chord.some((other) => other.p === n.p)) chord.push(n)
+    slots.set(at, chord)
+  }
+  const starts = [...slots.keys()].sort((a, b) => a - b)
+  return starts.map((at, i) => {
+    const chord = slots.get(at)!.sort((a, b) => a.p - b.p)
+    const lengths = chord.map((n) => noteLength(grid, n)).sort((a, b) => a - b)
+    const room = (starts[i + 1] ?? end) - at
+    const wanted = lengths[lengths.length >> 1]
+    return { at, notes: chord, length: room < wanted || (room - wanted === 1 && !chord.some((n) => n.exact)) ? room : wanted }
+  })
+}
+
+const MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+const MINOR = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+const FIFTHS = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5]
+
+/** Key signature (sharps > 0, flats < 0) from how long each pitch class sounds. */
+export function findKey(notes: Note[]) {
+  const weight = new Array<number>(12).fill(0)
+  for (const n of notes) weight[n.p % 12] += Math.min(2, n.off - n.on)
+  let best = { score: -Infinity, fifths: 0 }
+  for (let tonic = 0; tonic < 12; tonic++)
+    for (const [profile, third] of [[MAJOR, 0], [MINOR, 3]] as const) {
+      const mean = profile.reduce((a, b) => a + b) / 12
+      const score = weight.reduce((sum, w, pc) => sum + w * (profile[(pc - tonic + 12) % 12] - mean), 0)
+      if (score > best.score) best = { score, fifths: FIFTHS[(tonic + third) % 12] }
+    }
+  return best.fifths
+}
+
+const SHARP = [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [3, 0], [3, 1], [4, 0], [4, 1], [5, 0], [5, 1], [6, 0]]
+const FLAT = [[0, 0], [1, -1], [1, 0], [2, -1], [2, 0], [3, 0], [4, -1], [4, 0], [5, -1], [5, 0], [6, -1], [6, 0]]
+const NATURAL = [0, 2, 4, 5, 7, 9, 11]
+const spell = (p: number, fifths: number) => {
+  const [step, alter] = (fifths < 0 ? FLAT : SHARP)[p % 12]
+  return { step, alter, octave: Math.floor(p / 12) - 1 }
+}
+const keyAlter = (step: number, fifths: number) =>
+  fifths > 0 ? ([3, 0, 4, 1, 5, 2, 6].indexOf(step) < fifths ? 1 : 0) : [6, 2, 5, 1, 4, 0, 3].indexOf(step) < -fifths ? -1 : 0
+
+/** Diatonic staff position (C-1 = 0) -> pitch in the key. */
+export const pitchAtStep = (step: number, fifths: number) =>
+  12 * (Math.floor(step / 7) + 1) + NATURAL[((step % 7) + 7) % 7] + keyAlter(((step % 7) + 7) % 7, fifths)
+
+export function chooseClef(stem: string, notes: Note[]): Clef {
+  if (stem === "bass") return { sign: "F", line: 4, octave: -1 }
+  if (stem.endsWith("guitar")) return { sign: "G", line: 2, octave: -1 }
+  const pitches = notes.map((n) => n.p).sort((a, b) => a - b)
+  const middle = pitches[pitches.length >> 1] ?? 64
+  if (middle >= 60) return { sign: "G", line: 2, octave: 0 }
+  return stem === "vocals" ? { sign: "G", line: 2, octave: -1 } : { sign: "F", line: 4, octave: 0 }
+}
+/** Staff position of the bottom line, counted like pitchAtStep. */
+export const bottomStep = (clef: Clef) => (clef.sign === "G" ? 4 * 7 + 2 : 2 * 7 + 4) + clef.octave * 7
+
+const TYPES: Record<number, [string, boolean]> = {
+  16: ["whole", false], 12: ["half", true], 8: ["half", false], 6: ["quarter", true], 4: ["quarter", false],
+  3: ["eighth", true], 2: ["eighth", false], 1: ["16th", false],
+}
+
+/** Splits a length into printable values without hiding the beats. */
+function values(at: number, length: number, bar: number, compound: boolean) {
+  const out: number[] = []
+  const group = compound ? 6 : 4
+  while (length > 0) {
+    const inside = at % group
+    const limit = inside ? group - inside : bar - at
+    const allowed = compound ? [12, 6, 4, 3, 2, 1] : [16, 12, 8, 6, 4, 3, 2, 1]
+    const value = allowed.find((v) => v <= length && v <= limit && (inside % 2 === 0 || v <= 3) && !(v === 6 && !compound && inside))!
+    out.push(value)
+    at += value
+    length -= value
+  }
+  return out
+}
+
+const escape = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+
+type Printed = { at: number; length: number; chord: Chord | null; start: boolean; stop: boolean; id: string }
+
+export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number }) {
+  const { clef, fifths } = info
+  const size = barSize(grid)
+  const compound = grid.meter === "6/8"
+  const [beats, type] = grid.meter.split("/")
+  const marks: Mark[] = []
+  const bars: string[] = []
+  for (let bar = grid.firstBar; bar <= grid.lastBar; bar++) {
+    const from = bar * size
+    const items: Printed[] = []
+    let at = from
+    const put = (to: number, chord: Chord | null) => {
+      for (const length of values(at - from, to - at, size, compound)) {
+        const id = chord ? `n${chord.notes[0].id}-${at - chord.at}` : `r${at - from}-${bar + 1}`
+        items.push({ at, length, chord, id, start: !!chord && at + length < chord.at + chord.length, stop: !!chord && at > chord.at })
+        marks.push({ id, at })
+        at += length
+      }
+    }
+    for (const chord of chords) {
+      const a = Math.max(from, chord.at)
+      const b = Math.min(from + size, chord.at + chord.length)
+      if (b <= a) continue
+      if (a > at) put(a, null)
+      put(b, chord)
+    }
+    if (at < from + size) put(from + size, null)
+
+    // Beams join eighths and sixteenths inside one beat.
+    const group = compound ? 6 : 4
+    const beams = items.map(() => ["", ""])
+    for (let i = 0; i < items.length; ) {
+      let j = i
+      const key = Math.floor((items[i].at - from) / group)
+      while (j < items.length && items[j].chord && items[j].length < 4 && Math.floor((items[j].at - from) / group) === key) j++
+      if (j - i > 1) {
+        for (let k = i; k < j; k++) {
+          beams[k][0] = k === i ? "begin" : k === j - 1 ? "end" : "continue"
+          if (items[k].length > 1) continue
+          const before = k > i && items[k - 1].length === 1
+          const after = k < j - 1 && items[k + 1].length === 1
+          beams[k][1] = before && after ? "continue" : after ? "begin" : before ? "end" : k > i ? "backward hook" : "forward hook"
+        }
+      }
+      i = Math.max(j, i + 1)
+    }
+
+    const seen = new Map<number, number>()
+    const body = items.map((item, i) => {
+      const [name, dot] = TYPES[item.length]
+      const tail = `<duration>${item.length}</duration>`
+      const shape = `<voice>1</voice><type>${name}</type>${dot ? "<dot/>" : ""}`
+      if (!item.chord) {
+        const whole = item.length === size
+        return `<note id="${item.id}"><rest${whole ? ' measure="yes"' : ""}/>${tail}${whole ? "<voice>1</voice>" : shape}</note>`
+      }
+      return item.chord.notes
+        .map((n, k) => {
+          const { step, alter, octave } = spell(n.p, fifths)
+          const line = octave * 7 + step
+          const sign = item.stop || (seen.get(line) ?? keyAlter(step, fifths)) === alter ? "" : ["flat", "natural", "sharp"][alter + 1]
+          seen.set(line, alter)
+          const tie = (tag: string) => `${item.stop ? `<${tag} type="stop"/>` : ""}${item.start ? `<${tag} type="start"/>` : ""}`
+          return (
+            `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<pitch><step>${"CDEFGAB"[step]}</step>` +
+            `${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>${tail}${tie("tie")}${shape}` +
+            `${sign ? `<accidental>${sign}</accidental>` : ""}` +
+            (k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")) +
+            `${item.start || item.stop ? `<notations>${tie("tied")}</notations>` : ""}</note>`
+          )
+        })
+        .join("")
+    })
+    const head =
+      bar === grid.firstBar
+        ? `<attributes><divisions>4</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
+          `<clef><sign>${clef.sign}</sign><line>${clef.line}</line>${clef.octave ? `<clef-octave-change>${clef.octave}</clef-octave-change>` : ""}</clef></attributes>` +
+          `<direction placement="above"><direction-type><metronome><beat-unit>${compound ? "eighth" : "quarter"}</beat-unit><per-minute>${Math.round(grid.bpm)}</per-minute></metronome></direction-type><sound tempo="${(grid.bpm * grid.unit) / 4}"/></direction>`
+        : ""
+    bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${body.join("")}${bar === grid.lastBar ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>' : ""}</measure>`)
+  }
+  const xml =
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n` +
+    `<score-partwise version="4.0"><work><work-title>${escape(info.title)}</work-title></work>` +
+    `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>` +
+    `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name></score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
+  return { xml, marks }
+}
+
+/** MIDI file whose tempo follows the grid, so bars line up in any DAW. */
+export function midi(notes: Note[], grid: Grid, name: string, program: number) {
+  const TICKS = 480
+  const perBeat = (TICKS * grid.unit) / 4
+  const origin = grid.firstBar * grid.perBar
+  const tick = (time: number) => Math.max(0, Math.round((grid.beatAt(time) - origin) * perBeat))
+  const events: { at: number; order: number; bytes: number[] }[] = []
+  const ascii = [...new TextEncoder().encode(name)].slice(0, 100)
+  const [beats, type] = grid.meter.split("/").map(Number)
+  events.push({ at: 0, order: 0, bytes: [0xff, 3, ascii.length, ...ascii] })
+  events.push({ at: 0, order: 0, bytes: [0xff, 0x58, 4, beats, Math.log2(type), 24, 8] })
+  events.push({ at: 0, order: 0, bytes: [0xc0, program] })
+  for (let b = origin; b < (grid.lastBar + 1) * grid.perBar; b++) {
+    const micro = Math.round(((grid.timeAt(b + 1) - grid.timeAt(b)) * 1e6 * 4) / grid.unit)
+    events.push({ at: (b - origin) * perBeat, order: 1, bytes: [0xff, 0x51, 3, (micro >> 16) & 255, (micro >> 8) & 255, micro & 255] })
+  }
+  for (const n of notes) {
+    const on = tick(n.on)
+    events.push({ at: on, order: 3, bytes: [0x90, n.p, 90] }, { at: Math.max(on + 20, tick(n.off)), order: 2, bytes: [0x80, n.p, 0] })
+  }
+  events.sort((a, b) => a.at - b.at || a.order - b.order)
+  const track: number[] = []
+  let now = 0
+  for (const e of events) {
+    let delta = e.at - now
+    const digits = [delta & 127]
+    while ((delta >>= 7)) digits.unshift((delta & 127) | 128)
+    track.push(...digits, ...e.bytes)
+    now = e.at
+  }
+  track.push(0, 0xff, 0x2f, 0)
+  const u32 = (v: number) => [(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]
+  return new Blob([new Uint8Array([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, TICKS >> 8, TICKS & 255, 0x4d, 0x54, 0x72, 0x6b, ...u32(track.length), ...track])], { type: "audio/midi" })
+}

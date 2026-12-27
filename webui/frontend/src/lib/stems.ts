@@ -1,17 +1,13 @@
-export const STEMS: Record<string, { label: string; color: string }> = {
-  drums: { label: "Ударные", color: "#ea580c" },
-  bass: { label: "Бас", color: "#2563eb" },
-  vocals: { label: "Вокал", color: "#db2777" },
-  piano: { label: "Пианино", color: "#0d9488" },
-  ac_guitar: { label: "Акустическая гитара", color: "#ca8a04" },
-  e_guitar: { label: "Электрогитара", color: "#dc2626" },
-  wind: { label: "Духовые", color: "#65a30d" },
-  pitched_perc: { label: "Мелодическая перкуссия", color: "#7c3aed" },
-  keys: { label: "Клавишные", color: "#0284c7" },
-  sitar: { label: "Ситар", color: "#a16207" },
-  sfx: { label: "Эффекты", color: "#64748b" },
-  strings: { label: "Струнные", color: "#9333ea" },
-}
+import type { Stem } from "@/lib/api"
+import { text } from "@/lib/text"
 
-/** Below this level the model found practically nothing for the stem. */
-export const SILENT_DB = -50
+const COLORS: Record<string, string> = {
+  drums: "#d9773f", bass: "#4f86e0", vocals: "#cf5f93", piano: "#3f9f78", ac_guitar: "#b99a35", e_guitar: "#cc5b50",
+  wind: "#7f9f3d", pitched_perc: "#8d74d6", keys: "#3d9f98", sitar: "#a67f45", sfx: "#7f8897", strings: "#a767c4",
+}
+export const stemColor = (name: string) => COLORS[name] ?? "#7f8897"
+export const stemLabel = (name: string) => text.stems[name] ?? name
+
+/** Leakage from louder stems stays about 23 dB below the loudest one; Dettato invents notes in it. */
+export const isSilent = (stem: Stem, all: Stem[]) => stem.db < Math.max(-50, Math.max(...all.map((s) => s.db)) - 23)
+export const canNotate = (stem: Stem, all: Stem[]) => stem.name !== "drums" && !isSilent(stem, all)

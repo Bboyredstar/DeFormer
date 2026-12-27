@@ -1,0 +1,198 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+
+import { Spinner } from "@/components/ui/spinner"
+import { barSize, bottomStep, chooseClef, findKey, musicXml, pitchAtStep, quantize } from "@/lib/score"
+import { stemLabel } from "@/lib/stems"
+import { useFrame, type Studio } from "@/lib/studio"
+import { text } from "@/lib/text"
+import { drawScreen } from "@/lib/verovio"
+
+/** Everything needed to print or export the notes of one stem. */
+export function makeScore(studio: Studio, stem: string) {
+  const notes = studio.notes[stem] ?? []
+  const chords = quantize(notes, studio.grid)
+  const clef = chooseClef(stem, notes)
+  const fifths = findKey(notes)
+  const { credit, name } = studio.job
+  const line = credit && `${credit.artist}, ${credit.license}`
+  return { chords, clef, fifths, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths }) }
+}
+
+type Bar = { left: number; right: number; top: number; bottom: number; staffTop: number; staffBottom: number; stops: { at: number; x: number }[] }
+
+/** Reads back where the engraver put bars and notes, relative to the drawing. */
+function measure(box: HTMLElement, marks: { id: string; at: number }[], first: number, size: number): Bar[] {
+  const origin = box.getBoundingClientRect()
+  const stops = new Map<number, { at: number; x: number }[]>()
+  for (const { id, at } of marks) {
+    const element = box.querySelector(`[id="${id}"]`)
+    if (!element) continue
+    const bar = Math.floor(at / size)
+    const list = stops.get(bar) ?? []
+    if (!element.classList.contains("mRest")) {
+      const r = (element.querySelector(".notehead") ?? element).getBoundingClientRect()
+      list.push({ at, x: r.left + r.width / 2 - origin.left })
+    }
+    stops.set(bar, list)
+  }
+  return [...box.querySelectorAll("g.measure")].map((element, i) => {
+    const lines = [...element.querySelectorAll("g.staff > path")].slice(0, 5).map((p) => p.getBoundingClientRect())
+    const system = element.closest("g.system")!.getBoundingClientRect()
+    const [top, bottom] = [lines[0], lines[4]]
+    const bar = first + i
+    const list = stops.get(bar) ?? []
+    const left = top.left - origin.left
+    const right = top.right - origin.left
+    if (!list.length || list[0].at > bar * size) list.unshift({ at: bar * size, x: left + 12 })
+    list.push({ at: (bar + 1) * size, x: right })
+    return {
+      left, right, stops: list,
+      top: Math.min(system.top, top.top - 24) - origin.top,
+      bottom: Math.max(system.bottom, bottom.bottom + 24) - origin.top,
+      staffTop: top.top + top.height / 2 - origin.top,
+      staffBottom: bottom.top + bottom.height / 2 - origin.top,
+    }
+  })
+}
+
+export function Sheet(props: {
+  studio: Studio
+  stem: string
+  scale: number
+  picked?: number | null
+  onPick?: (id: number | null) => void
+  /** Set while adding notes: receives the sixteenth and the pitch under the pointer. */
+  onAdd?: (at: number, pitch: number) => void
+  showLow?: boolean
+  showLoop?: boolean
+}) {
+  const { studio, stem, scale, picked, showLow, showLoop } = props
+  const { grid, player, loop } = studio
+  const notes = studio.notes[stem]
+  const { credit, name } = studio.job
+  const frame = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const head = useRef<HTMLDivElement>(null)
+  const row = useRef(-1)
+  const lit = useRef<{ ids: string; elements: Element[] }>({ ids: "", elements: [] })
+  const [width, setWidth] = useState(0)
+  const [bars, setBars] = useState<Bar[]>([])
+  const [failed, setFailed] = useState(false)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const score = useMemo(() => makeScore(studio, stem), [notes, grid, stem, name, credit])
+
+  useEffect(() => {
+    const watch = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)))
+    watch.observe(frame.current!)
+    return () => watch.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!width) return
+    let current = true
+    drawScreen(score.xml, width, scale).then(
+      (svg) => {
+        if (!current || !box.current) return
+        box.current.innerHTML = svg
+        lit.current = { ids: "", elements: [] }
+        setBars(measure(box.current, score.marks, grid.firstBar, barSize(grid)))
+        setFailed(false)
+      },
+      () => current && setFailed(true)
+    )
+    return () => {
+      current = false
+    }
+  }, [score, width, scale, grid])
+
+  const parts = (id: number) => [...(box.current?.querySelectorAll(`[id^="n${id}-"]`) ?? [])]
+  useEffect(() => {
+    if (!showLow) return
+    for (const n of notes) if (n.low) parts(n.id).forEach((e) => e.classList.add("low"))
+  }, [bars, notes, showLow])
+  useEffect(() => {
+    if (picked == null) return
+    const elements = parts(picked)
+    elements.forEach((e) => e.classList.add("picked"))
+    return () => elements.forEach((e) => e.classList.remove("picked"))
+  }, [bars, picked])
+
+  useFrame(() => {
+    if (!head.current || !bars.length) return
+    const at = grid.beatAt(player.time) * grid.unit
+    const size = barSize(grid)
+    const bar = bars[Math.min(bars.length - 1, Math.max(0, Math.floor(at / size) - grid.firstBar))]
+    let i = bar.stops.findLastIndex((s) => s.at <= at)
+    i = Math.min(Math.max(0, i), bar.stops.length - 2)
+    const [a, b] = [bar.stops[i], bar.stops[i + 1]]
+    const x = a.x + (b.x - a.x) * Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at)))
+    head.current.style.transform = `translate(${x}px, ${bar.top}px)`
+    head.current.style.height = `${bar.bottom - bar.top}px`
+    if (row.current !== bar.top) {
+      row.current = bar.top
+      if (player.playing) head.current.scrollIntoView({ block: "nearest", inline: "nearest" })
+    }
+    const chord = player.playing ? score.chords.findLast((c) => c.at <= at + 0.05) : undefined
+    const now = chord && at < chord.at + chord.length ? chord.notes : []
+    const ids = now.map((n) => n.id).join()
+    if (ids !== lit.current.ids) {
+      lit.current.elements.forEach((e) => e.classList.remove("now"))
+      const elements = now.flatMap((n) => parts(n.id))
+      elements.forEach((e) => e.classList.add("now"))
+      lit.current = { ids, elements }
+    }
+  })
+
+  const click = (e: React.MouseEvent) => {
+    const origin = box.current!.getBoundingClientRect()
+    const x = e.clientX - origin.left
+    const y = e.clientY - origin.top
+    const near = bars.filter((b) => y >= b.top - 20 && y <= b.bottom + 20)
+    const bar = near.find((b) => x >= b.left && x < b.right) ?? near.at(-1)
+    if (props.onAdd) {
+      if (!bar) return
+      const i = Math.max(0, Math.min(bar.stops.length - 2, bar.stops.findLastIndex((s) => s.x <= x)))
+      const [a, b] = [bar.stops[i], bar.stops[i + 1]]
+      const at = a.at + Math.max(0, Math.min(0.999, (x - a.x) / (b.x - a.x))) * (b.at - a.at)
+      const gap = (bar.staffBottom - bar.staffTop) / 8
+      props.onAdd(at, pitchAtStep(bottomStep(score.clef) + Math.round((bar.staffBottom - y) / gap), score.fifths))
+      return
+    }
+    if (props.onPick) {
+      let best = { id: null as number | null, distance: 18 }
+      box.current!.querySelectorAll("g.note").forEach((note) => {
+        const r = (note.querySelector(".notehead") ?? note).getBoundingClientRect()
+        const distance = Math.hypot(r.left + r.width / 2 - e.clientX, r.top + r.height / 2 - e.clientY)
+        if (distance < best.distance) best = { id: Number(/^n(\d+)-/.exec(note.id)?.[1]), distance }
+      })
+      props.onPick(best.id)
+      return
+    }
+    if (!bar) return
+    const i = Math.max(0, Math.min(bar.stops.length - 2, bar.stops.findLastIndex((s) => s.x <= x)))
+    player.seek(grid.timeAt(bar.stops[i].at / grid.unit))
+  }
+
+  return (
+    <div className="mx-auto mb-6 w-full max-w-[1180px] bg-white px-2 pt-5 pb-7 text-[#17181b] shadow-2xl md:w-[calc(100%-2rem)] md:rounded-sm md:px-5">
+      <h2 className="text-center text-xl leading-tight font-semibold md:text-2xl">{name}</h2>
+      <p className="mt-1 mb-3 text-center text-sm text-[#565a62]">
+        {stemLabel(stem)}
+        {credit && `, ${text.by(credit.artist)}, ${credit.license}`}
+      </p>
+      <div ref={frame} className="relative min-h-40">
+        {showLoop && loop.on &&
+          bars.slice(loop.from - grid.firstBar, loop.to - grid.firstBar + 1).map((b, i) => (
+            <div key={i} className="absolute bg-[#fff0b8]" style={{ left: b.left, width: b.right - b.left, top: b.top, height: b.bottom - b.top }} />
+          ))}
+        <div ref={box} className={props.onAdd ? "score relative cursor-crosshair" : "score relative"} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click} />
+        <div ref={head} className="pointer-events-none absolute top-0 left-0 w-[3px] scroll-my-24 rounded-full bg-[#e0a800]/80" hidden={!bars.length} />
+        {!bars.length && (
+          <p className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-[#565a62]">
+            {failed ? text.generateFailed : <><Spinner /> {text.drawing}</>}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
