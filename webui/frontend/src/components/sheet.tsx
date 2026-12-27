@@ -128,9 +128,11 @@ export function Sheet(props: {
     const x = a.x + (b.x - a.x) * Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at)))
     head.current.style.transform = `translate(${x}px, ${bar.top}px)`
     head.current.style.height = `${bar.bottom - bar.top}px`
-    if (row.current !== bar.top) {
+    // Follow the music while it plays, and find it again whenever playback starts.
+    if (!player.playing) row.current = -1
+    else if (row.current !== bar.top) {
       row.current = bar.top
-      if (player.playing) head.current.scrollIntoView({ block: "nearest", inline: "nearest" })
+      head.current.scrollIntoView({ block: "nearest", inline: "nearest" })
     }
     const chord = player.playing ? score.chords.findLast((c) => c.at <= at + 0.05) : undefined
     const now = chord && at < chord.at + chord.length ? chord.notes : []
