@@ -1,20 +1,11 @@
-# Stemroom, a web interface for DeFormer
+# The web interface
 
-Splits a song into 12 stems, turns a stem into sheet music and helps you practise it. Everything runs on this computer.
-
-Run from the repository root:
+What it does, setup and licences are in the [README of the repository](../README.md). This page is for changing the code.
 
     .venv/bin/python webui/server.py
 
-Open http://localhost:7860. Songs, stems and notes are kept in `data/webui/`.
-
-## Install
-
-    python3.10 -m venv .venv
-    .venv/bin/python -m pip install -e . fastapi uvicorn python-multipart pytest
-    curl -L --create-dirs -o checkpoints/deformer_s.pt https://huggingface.co/facebook/DeFormer/resolve/main/deformer_s.pt
-
-Another model: `DEFORMER_CKPT=checkpoints/deformer_m.pt`. Another port: `PORT=8000`.
+Songs, stems and notes are kept in `data/webui/`. Another model: `DEFORMER_CKPT=checkpoints/deformer_m.pt`. Another port:
+`PORT=8000`. Another folder for songs: `DEFORMER_JOBS=…`.
 
 `lean.py` computes attention and stems in parts so that the model fits in the memory of a Mac.
 `.venv/bin/python -m pytest webui/test_lean.py` checks that it matches the original `forward`.
@@ -42,7 +33,4 @@ The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the bu
 
 All interface text is in `frontend/src/lib/text.ts`.
 
-## Licenses
-
-DeFormer and its weights are CC BY-NC 4.0, so this interface is for non-commercial use. Verovio is LGPL-3.0, the Onest font is
-OFL-1.1, Beat This! is MIT and Dettato is Apache-2.0. Independent project, not affiliated with Meta.
+`static/` is committed so that the app runs without Node.js. Rebuild it together with the source.

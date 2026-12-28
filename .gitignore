@@ -31,3 +31,8 @@ venv/
 
 # pixi environments (pixi.lock is committed: it pins the environment the reported scores were measured in)
 .pixi/
+
+# Weights and the second environment of the web interface (webui/)
+/checkpoints/
+/notes-trial/
+node_modules/

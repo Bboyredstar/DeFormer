@@ -1,211 +1,113 @@
-# DeFormer
+# Stemroom
 
-This is the official release of **DeFormer: Latent-Based Music Source Separation Beyond Four Stems**: code and checkpoints for separating a stereo mixture into 12 instrument-family stems.\
-[Project-Page](https://facebookresearch.github.io/DeFormer/) :: [Paper](https://arxiv.org/pdf/2612.27220)
+*Working title.* A local web app that splits a song into 12 stems, turns a stem into sheet music and helps you practise it.
 
-Stems, in output order: `drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys,
-sitar, sfx, strings`.
+**Powered by [Meta DeFormer](README-DeFormer.md).** Independent project, not affiliated with Meta.
 
-## Model checkpoints
+![Drum notes in the editor, with the ring menu open on a hit](webui/docs/notes.png)
 
-Download the checkpoints from Hugging Face: <https://huggingface.co/facebook/DeFormer>.
+<sub>Screenshots: "Flypaper" by [Josh Woodward](https://www.joshwoodward.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The app made the stems and the sheet music from it.</sub>
 
-| Release | Model | Parameters | File |
-|---|---|---|---|
-| v1.0.0 | DeFormer (paper) | 155.8M | `deformer_paper.pt` |
-| v1.0.0 | DeFormer + adversarial fine-tuning (paper) | 155.8M | `deformer_paper_adv.pt` |
-| v1.0.0 | DeFormer-S | 46.0M | `deformer_s.pt` |
-| v1.0.0 | DeFormer-M | 152.5M | `deformer_m.pt` |
+## What it does
 
-The two paper checkpoints are the models of the paper. The DeFormer-S and DeFormer-M checkpoints use
-slightly modified configurations of the paper model (`configs/model/deformer_s.yaml`,
-`configs/model/deformer_m.yaml`) and were trained in two stages: supervised pretraining (at most 200k
-steps), then adversarial fine-tuning (at most 100k steps), each with early stopping after 20k update
-steps without validation SI-SDR improvement.
+- **Stems.** Splits a song into drums, bass, vocals, piano, acoustic and electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings. Mute, solo, volume and pan for each.
+- **Sheet music.** Writes the notes of a stem, drums included, and lets you correct them on the staff: drag, add, delete, change lengths and rests, add flams, rolls, slurs, slides and more.
+- **Rules.** Drum rules hide what a drummer could not play. You can add rules of your own for each song and stem, preview the result, and go back to earlier versions.
+- **Practice.** The sheet follows the music. Slow the song down and loop the bars you are learning.
+- **Metronome.** Follows the beat found in the song. Tempo, meter and the first beat can be corrected.
+- **Export.** Mix (with or without the metronome), stems, metronome, PDF, MIDI and MusicXML.
 
-Every checkpoint is a plain `torch.save` dictionary holding the weights and the model config:
-`{"format_version": 1, "config": {...}, "model": state_dict}`. The config holds architecture fields
-only. `deformer.load_model` rebuilds the model from it.
-
-### Performance
-
-cSDR in dB (museval, one-second chunks, median per stem). All is the mean over the stems a set can
-score; No-VDB leaves out vocals, drums and bass.
-
-**Internal held-out set** (artist-disjoint from training; not released)
-
-| | DeFormer-paper | DeFormer+adv-paper | DeFormer-S | DeFormer-M |
-|---|---|---|---|---|
-| **All** | **6.56** | **6.96** | **7.36** | **7.88** |
-| **No-VDB** | **4.08** | **4.57** | **5.24** | **5.66** |
-| Drums | 15.47 | 15.51 | 15.01 | 15.72 |
-| Bass | 16.14 | 16.39 | 15.53 | 16.62 |
-| Vocals | 10.32 | 10.44 | 10.60 | 11.25 |
-| Piano | 5.55 | 6.01 | 6.15 | 6.40 |
-| Acoustic guitar | 7.36 | 7.58 | 8.16 | 8.83 |
-| Electric guitar | 6.02 | 7.96 | 7.98 | 8.25 |
-| Wind | 5.31 | 6.17 | 7.24 | 7.64 |
-| Pitched percussion | 0.09 | 0.25 | 2.54 | 2.55 |
-| Keys | 4.78 | 4.67 | 5.19 | 5.79 |
-| Sitar | 3.17 | 3.72 | 3.68 | 4.35 |
-| SFX | 0.45 | 0.44 | 0.94 | 1.23 |
-| Strings | 4.00 | 4.32 | 5.27 | 5.88 |
-
-**MoisesDB** (public, test split: `moisesdb_test_windows`; MoisesDB has no sitar, so All is over 11 stems)
-
-| | DeFormer-paper | DeFormer+adv-paper | DeFormer-S | DeFormer-M |
-|---|---|---|---|---|
-| **All** | **4.40** | **4.62** | **4.93** | **5.29** |
-| **No-VDB** | **1.74** | **1.97** | **2.52** | **2.84** |
-| Drums | 11.93 | 12.13 | 11.87 | 12.26 |
-| Bass | 13.42 | 13.68 | 12.95 | 13.55 |
-| Vocals | 9.15 | 9.18 | 9.17 | 9.64 |
-| Piano | 2.43 | 2.38 | 2.90 | 3.11 |
-| Acoustic guitar | 3.39 | 3.90 | 4.10 | 4.45 |
-| Electric guitar | 2.90 | 3.53 | 4.07 | 4.94 |
-| Wind | 2.44 | 3.30 | 4.32 | 4.96 |
-| Pitched percussion | 0.08 | 0.13 | 0.52 | 0.33 |
-| Keys | 1.00 | 0.89 | 1.54 | 1.89 |
-| Sitar | – | – | – | – |
-| SFX | 0.34 | 0.20 | 0.72 | 0.66 |
-| Strings | 1.38 | 1.44 | 2.03 | 2.36 |
-
-Every score was measured on the released checkpoint files with `pixi run evaluate`, in an environment
-created with `pixi install --frozen` from the committed `pixi.lock`, on the system listed under
-[Evaluation](#evaluation).
-
-## Get started
-
-Install [pixi](https://pixi.sh), then:
-
-```bash
-git clone <this repo> && cd DeFormer
-pixi install
-pixi run setup
-```
-
-`pixi install` builds the environment pinned by `pixi.lock`, the one the released checkpoints were
-evaluated in: Python 3.12, PyTorch 2.15.0 with CUDA 13.2 and cuDNN 9.26.0, on NVIDIA H100 GPUs.
-
-`pixi run setup` creates `configs/env.yaml` (git-ignored) and lists the paths you still have to
-fill in. This file is the only place that holds paths outside the repository; set
-`DEFORMER_ENV=/path/to/env.yaml` to keep it elsewhere.
-
-## Data
-
-Training reads manifests (JSON lines, one record per song; see `deformer/data/manifest.py`),
-written to `manifest_dir`.
-
-**MoisesDB.** Download it from [music.ai](https://music.ai/research/), then:
-
-```bash
-pixi run prepare-moisesdb /path/to/moisesdb.zip
-```
-
-This unpacks the archive, writes `moisesdb_{train,val,test}.jsonl` and sets `moisesdb_root` in
-`env.yaml`. Stems are mapped to the 12 slots by `assets/moisesdb/moisesdb_k12_map.csv`.
-
-**Your own stems.** Set `data_root` to a directory with one folder per song and one audio file per
-stem, named after its slot (`song_001/vocals.wav`, `song_001/e_guitar_lead.flac`, ...), then:
-
-```bash
-pixi run prepare-stems            # --splits splits.csv to fix the train/val/test split
-```
-
-## Inference
-
-```bash
-pixi run separate --ckpt deformer_m.pt song.wav -o separated/
-```
-
-```python
-from deformer import Separator, load_model, read_audio, write_audio
-
-separator = Separator(load_model("deformer_m.pt", device="cuda"))
-wav, sr = read_audio("song.wav")
-for name, stem in separator.separate(wav, sr).items():
-    write_audio(f"separated/{name}.wav", stem, sr)
-```
-
-## Training
-
-```bash
-pixi run train deformer_s_pretrain                          # stage 1: supervised pretraining
-pixi run train deformer_s_adv                               # stage 2: adversarial fine-tuning
-pixi run torchrun --nproc-per-node 8 scripts/train.py deformer_s_pretrain     # multi-GPU
-```
-
-The experiments in `configs/experiment/` are examples (they train on MoisesDB); an experiment
-picks one config per group in `configs/{model,data,train,eval}/`, and any key can be overridden
-on the command line (`train.lr=1e-4`). Re-running an experiment resumes it.
-`scripts/slurm/train.sbatch` runs the same command on a Slurm cluster.
-
-Test-set evaluation during training is opt-in and tested on Slurm clusters only: with
-`slurm.partition`, `slurm.account` and `slurm.eval_qos` set in `env.yaml`, add `eval.async_eval=true`
-and every `eval.every` steps a snapshot is scored by its own Slurm job, without pausing training.
-Training refuses to start with it on if `sbatch` is missing or a Slurm value is unset.
-
-## Evaluation
-
-```bash
-pixi run evaluate --checkpoint deformer_m.pt --set moisesdb_test_windows --output results.json
-```
-
-`moisesdb_test_windows` is the MoisesDB test set used for the table above (shipped in
-`assets/moisesdb/`; the audio comes from `moisesdb_root`). The scores above were measured in an
-environment created with `pixi install --frozen` from the committed `pixi.lock`, on:
-
-| | |
+| Stems | Practice |
 |---|---|
-| GPU | 1x NVIDIA H100 80GB HBM3 (compute capability 9.0), driver 580.196.07 |
-| OS | Ubuntu 24.04.3 LTS |
-| Python | 3.12.16 |
-| PyTorch | 2.15.0+cu132 (CUDA 13.2, cuDNN 9.26.0) |
-| pixi | 0.85.0 |
+| ![Stems](webui/docs/stems.png) | ![Practice](webui/docs/practice.png) |
 
-## FAQ
+## Limits
 
-<details>
-<summary><b>Training diverges after a few hundred steps (activations explode, then NaN)</b></summary>
+- Tested only on one Mac: Apple M1 Pro, 16 GB, in Chrome.
+- Separation is slow there: about 34 seconds for each window. A 30-second clip has 10 windows and takes about 6 minutes; a song of three and a half minutes takes about 40 minutes at the default overlap, longer at a higher one.
+- The notes are a draft. The models miss notes, add wrong ones and mix up drums; expect to correct them. Drum notes are experimental. Flams are not detected, only added by hand.
+- One user on one computer. There are no accounts, and the server listens only on `127.0.0.1`.
+- Use songs that you have the right to process.
 
-<br>
+## How it works
 
-If the loss decreases normally and then suddenly blows up, with activations in the decoder and fusion
-layers growing by several orders of magnitude while the weights barely change, check your cuDNN version
-before tuning the learning rate, optimizer or loss settings.
+```mermaid
+flowchart LR
+  song[Song file] --> sep[DeFormer<br>12 stems]
+  song --> beats[Beat This!<br>beats and downbeats]
+  sep --> notes[Dettato<br>notes of a stem]
+  notes --> rules[Rules and your edits]
+  beats --> grid[Bars and rhythm]
+  rules --> sheet[Verovio<br>sheet music]
+  grid --> sheet
+  sheet --> practice[Practice]
+  sheet --> files[PDF, MIDI, MusicXML]
+  sep --> practice
+  sep --> audio[Mix and stems]
+```
 
-We have seen this with a PyTorch build that pairs cuDNN 8.9.3 with CUDA 13.x on NVIDIA H100.
+`webui/server.py` (FastAPI) runs the separation and keeps the files. Beats and notes come from a second process with its own Python environment. The interface (React, TypeScript) draws the sheet, applies the rules and plays the sound in the browser. More in [webui/README.md](webui/README.md).
 
-**Workaround:** turn cuDNN off. `DEFORMER_DISABLE_CUDNN=1` does it when `deformer` is imported, so it
-covers `pixi run train`, `torchrun` and Slurm jobs:
+## Set up
+
+You need macOS on Apple silicon, Python 3.10 and 3.12, git, and about 3 GB of free disk space. Node.js 22 is needed only to change the interface.
+
+**1. The app and the separation model** (176 MB)
 
 ```bash
-DEFORMER_DISABLE_CUDNN=1 pixi run train deformer_s_pretrain
+git clone <this repository> stemroom
+cd stemroom
+python3.10 -m venv .venv
+.venv/bin/python -m pip install -e . fastapi uvicorn python-multipart
+curl -L --create-dirs -o checkpoints/deformer_s.pt https://huggingface.co/facebook/DeFormer/resolve/main/deformer_s.pt
 ```
 
-or set `torch.backends.cudnn.enabled = False` yourself before building the model.
+**2. Beats and notes** (about 185 MB of weights). Without this step, splitting and playback still work.
 
-**Fix:** use a PyTorch build whose cuDNN matches its CUDA version (cuDNN 9.x for CUDA 12.x and 13.x).
-Check yours with `pixi run python -c "import torch; print(torch.version.cuda, torch.backends.cudnn.version())"`.
-
-</details>
-
-## Citation
-
-```bibtex
-@inproceedings{deformer2027,
-  title     = {DeFormer: Latent-Based Music Source Separation Beyond Four Stems},
-  author    = {Tal, Or and Adi, Yossi},
-  booktitle = {International Conference on Learning Representations (ICLR)},
-  year      = {2027},
-  url       = {https://arxiv.org/abs/2612.27220}
-}
+```bash
+mkdir notes-trial
+cd notes-trial
+git clone https://github.com/kobimusic/dettato
+git -C dettato checkout 097b0bd3061ff367e36d4f9a1b9970aa0a62ae1a
+git clone https://github.com/CPJKU/beat_this
+git -C beat_this checkout b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c
+python3.12 -m venv .venv
+.venv/bin/python -m pip install ./dettato einops rotary-embedding-torch soxr soundfile torchaudio tqdm
+for m in dettato dettato-evidence dettato-grouper dettato-drums; do
+  .venv/bin/hf download kobimusic/$m --local-dir weights/$m
+done
+curl -L -o weights/beat_this-final0.ckpt https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt
+cd ..
 ```
 
-## Contributing
+**3. Start**
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+```bash
+NOTES_HOME="$PWD/notes-trial" .venv/bin/python webui/server.py
+```
 
-## License
+Open <http://localhost:7860> and add a song. Songs, stems and notes stay in `data/webui/` on your computer.
 
-DeFormer is CC-BY-NC 4.0 licensed, as found in the [LICENSE](LICENSE) file.
+## Tests
+
+```bash
+.venv/bin/python -m pip install pytest
+.venv/bin/python -m pytest webui
+cd webui/frontend && npm ci && npm test
+```
+
+## Licences and credits
+
+This repository is a fork of [facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer) and stays under its licence, [CC BY-NC 4.0](LICENSE): **non-commercial use only**. The same applies to the DeFormer weights.
+
+**Changes to the original:** the folder `webui/` and this README were added, the original README was moved to [README-DeFormer.md](README-DeFormer.md) without changes, and lines were added to `.gitignore`. The DeFormer code itself is unchanged; `webui/lean.py` replaces parts of the model's computation while the app runs, to save memory.
+
+| Used here | For | Licence |
+|---|---|---|
+| [DeFormer](https://github.com/facebookresearch/DeFormer), Meta | separating stems | CC BY-NC 4.0 |
+| [Dettato](https://github.com/kobimusic/dettato) | notes | Apache-2.0 |
+| [Beat This!](https://github.com/CPJKU/beat_this) | beats | MIT |
+| [Verovio](https://www.verovio.org) 6.5.0 | drawing sheet music | LGPL-3.0 |
+| [Onest](https://github.com/googlefonts/onest) | font | OFL-1.1 |
+
+Dettato, Beat This! and the weights are downloaded by you and are not part of this repository.
