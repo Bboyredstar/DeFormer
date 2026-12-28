@@ -1,5 +1,6 @@
 import type { SongData } from "@/lib/api"
-import { audibleLevel, click, playNote, Tape, type Settings } from "@/lib/player"
+import { audibleLevel } from "@/lib/mix"
+import { click, playNote, Tape, type Settings } from "@/lib/player"
 
 /** 16-bit stereo WAV. */
 export function wav(channels: Float32Array[], rate: number) {

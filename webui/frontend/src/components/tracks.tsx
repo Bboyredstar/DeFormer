@@ -4,7 +4,7 @@ import { ChevronDownIcon, ChevronRightIcon, MusicIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { clock } from "@/lib/format"
-import { audibleLevel } from "@/lib/player"
+import { audibleLevel } from "@/lib/mix"
 import type { Grid } from "@/lib/rhythm"
 import { canNotate, isSilent, stemColor, stemLabel } from "@/lib/stems"
 import { useFrame, type LoopBars, type Studio } from "@/lib/studio"
@@ -43,6 +43,8 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
   const ref = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; time: number; moved: boolean } | null>(null)
   const [width, setWidth] = useState(1000)
+  const [draft, setDraft] = useState<LoopBars | null>(null)
+  const drawn = draft ?? loop
   useEffect(() => {
     const watch = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
     watch.observe(ref.current!)
@@ -55,7 +57,7 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
   const count = grid.lastBar - grid.firstBar + 1
   const every = [1, 2, 4, 8, 16, 32].find((n) => (width / count) * n >= (grid.known ? 28 : 40)) ?? 64
   const place = (time: number) => `${(time / grid.duration) * 100}%`
-  const from = grid.barTime(loop.from)
+  const from = grid.barTime(drawn.from)
   return (
     <div
       ref={ref}
@@ -72,11 +74,18 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
         d.moved = true
         const clamp = (bar: number) => Math.min(grid.lastBar, Math.max(grid.firstBar, bar))
         const [a, b] = [d.time, at(e)].sort((x, y) => x - y)
-        onLoop({ on: true, from: clamp(grid.barAt(a)), to: clamp(grid.barAt(b)) })
+        // The song keeps playing undisturbed until the choice is made.
+        setDraft({ on: true, from: clamp(grid.barAt(a)), to: clamp(grid.barAt(b)) })
       }}
       onPointerUp={() => {
         if (drag.current && !drag.current.moved) onSeek(drag.current.time)
+        else if (draft) onLoop(draft)
         drag.current = null
+        setDraft(null)
+      }}
+      onPointerCancel={() => {
+        drag.current = null
+        setDraft(null)
       }}
     >
       {Array.from({ length: count }, (_, i) => grid.firstBar + i).map((bar) => (
@@ -89,8 +98,8 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
         </span>
       ))}
       <div
-        className={cn("pointer-events-none absolute top-0 h-3 rounded-sm", loop.on ? "bg-cycle" : "bg-[#6b6f78]")}
-        style={{ left: place(from), width: place(grid.barTime(loop.to + 1) - from) }}
+        className={cn("pointer-events-none absolute top-0 h-3 rounded-sm", drawn.on ? "bg-cycle" : "bg-[#6b6f78]")}
+        style={{ left: place(from), width: place(grid.barTime(drawn.to + 1) - from) }}
       />
     </div>
   )

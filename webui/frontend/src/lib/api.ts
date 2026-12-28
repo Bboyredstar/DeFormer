@@ -1,6 +1,6 @@
 import type { DrumSettings, RawHit } from "@/lib/drum-rules"
 import type { Detected, RhythmSettings } from "@/lib/rhythm"
-import { text } from "@/lib/text"
+import { text } from "./text.ts"
 
 export type Status = "queued" | "running" | "done" | "cancelled" | "error"
 export type TaskState = "queued" | "running" | "done" | "error"

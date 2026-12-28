@@ -41,7 +41,7 @@ function BarField({ label, bar, studio, onChange }: { label: string; bar: number
 }
 
 export function PracticeView({ studio }: { studio: Studio }) {
-  const { song, grid, settings, set, setChannel, stem: index, loop, setLoop } = studio
+  const { song, grid, settings, set, stem: index, loop, setLoop } = studio
   const [selecting, setSelecting] = useState(false)
   const [anchored, setAnchored] = useState(false)
   const stem = song.stems[index].name
@@ -52,7 +52,6 @@ export function PracticeView({ studio }: { studio: Studio }) {
         <Generate studio={studio} />
       </>
     )
-  const channel = settings.channels[index]
   const choose = (from: number, to: number) => {
     setLoop({ on: true, from, to })
     setSelecting(false)
@@ -68,7 +67,7 @@ export function PracticeView({ studio }: { studio: Studio }) {
           <Slider aria-label={text.speed} min={0.5} max={1} step={0.05} value={[settings.speed]} onValueChange={([speed]) => set({ speed })} />
           <output className="w-16 text-right text-2xl font-semibold tabular-nums">{Math.round(settings.speed * 100)}%</output>
         </div>
-        <Switch on={channel.muted} onClick={() => setChannel(index, { muted: !channel.muted, solo: false })}>{text.muteMine}</Switch>
+        <Switch on={studio.mutePart} onClick={() => studio.setMutePart(!studio.mutePart)}>{text.muteMine}</Switch>
         <Switch on={settings.countIn} onClick={() => set({ countIn: !settings.countIn })}>{text.countIn}</Switch>
         <Switch on={settings.countInRepeat} onClick={() => set({ countInRepeat: !settings.countInRepeat })}>{text.countInRepeat}</Switch>
         <div className="flex w-full flex-wrap items-center gap-2 text-sm">

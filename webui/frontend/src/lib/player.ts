@@ -1,14 +1,13 @@
-import { api, type Note, type SongData } from "@/lib/api"
-import { hit } from "@/lib/drums"
 import type { Grid } from "@/lib/rhythm"
+import { api, type Note, type SongData } from "./api.ts"
+import { hit } from "./drums.ts"
+import { audibleLevel, flowsInto, type Channel } from "./mix.ts"
 
 const CHUNK = 4 // seconds, same as CHUNK_SECONDS in server.py
 const HOP = 1024 // samples; half of the time-stretch window
 const SEARCH = 480 // samples the stretcher may move a window to keep the waves aligned
 const AHEAD = 0.7 // seconds of sound prepared in advance
 
-export type Source = "recording" | "notes" | "both"
-export type Channel = { volume: number; pan: number; muted: boolean; solo: boolean; source: Source }
 export type Settings = {
   channels: Channel[]
   notes: (Note[] | undefined)[]
@@ -20,9 +19,6 @@ export type Settings = {
   loop: { from: number; to: number } | null
   speed: number
 }
-
-export const audibleLevel = (all: Channel[], i: number) =>
-  (all.some((c) => c.solo) ? all[i].solo : !all[i].muted) ? all[i].volume : 0
 
 const SEAM = 220 // samples; blends the loop end into its start without a click
 
@@ -142,7 +138,11 @@ export class Player {
   private clicks?: GainNode
   private counter?: GainNode
   private nodes = new Set<AudioScheduledSourceNode>()
+  /** Sound from before a jump. It keeps playing until the new place is ready, so a jump leaves no hole. */
+  private leaving = new Set<AudioScheduledSourceNode>()
   private pieces: Piece[] = []
+  /** Song time up to which sound is prepared. */
+  private next = 0
   private run = 0
 
   constructor(song: SongData, settings: Settings) {
@@ -168,8 +168,10 @@ export class Player {
     this.settings = settings
     this.apply()
     const loopMoved = settings.loop?.from !== old.loop?.from || settings.loop?.to !== old.loop?.to
-    if (this.playing && (settings.speed !== old.speed || settings.grid !== old.grid || loopMoved))
-      this.seek(this.time)
+    if (!this.playing) return
+    const range = settings.loop ?? { from: 0, to: this.tape.song.duration }
+    const cut = loopMoved && !(this.pieces.length && flowsInto(range, this.time, this.next))
+    if (settings.speed !== old.speed || settings.grid !== old.grid || cut) this.seek(this.time)
   }
 
   toggle() {
@@ -183,7 +185,12 @@ export class Player {
   }
   seek(time: number) {
     const resume = this.playing
-    this.halt()
+    if (resume) {
+      this.nodes.forEach((n) => this.leaving.add(n))
+      this.nodes.clear()
+      this.run++
+      this.pieces = []
+    } else this.halt()
     this.position = Math.min(Math.max(0, time), this.tape.song.duration)
     if (resume) void this.play(false)
     else this.onChange()
@@ -203,15 +210,19 @@ export class Player {
 
   private halt() {
     this.run++
-    this.nodes.forEach((n) => n.stop())
+    for (const n of [...this.nodes, ...this.leaving]) n.stop()
     this.nodes.clear()
+    this.leaving.clear()
     this.pieces = []
     this.playing = false
   }
 
   private keep(node: AudioScheduledSourceNode) {
     this.nodes.add(node)
-    node.onended = () => this.nodes.delete(node)
+    node.onended = () => {
+      this.nodes.delete(node)
+      this.leaving.delete(node)
+    }
   }
 
   private apply() {
@@ -233,6 +244,10 @@ export class Player {
     // Same rate as the recording: neighbouring pieces then join without resampling clicks.
     const ctx = new AudioContext({ sampleRate: this.tape.song.rate })
     this.ctx = ctx
+    // The system can stop the output, for example when the headphones change.
+    ctx.onstatechange = () => {
+      if (this.playing && ctx.state !== "running" && ctx.state !== "closed") void ctx.resume().catch(() => {})
+    }
     this.strips = this.tape.song.stems.map(() => {
       const strip = { recording: ctx.createGain(), notes: ctx.createGain(), pan: ctx.createStereoPanner(), level: ctx.createGain() }
       strip.recording.connect(strip.pan)
@@ -252,9 +267,11 @@ export class Player {
     void ctx.resume()
     this.apply()
     const { rate } = this.tape.song
-    const { loop, speed, grid } = this.settings
+    const { speed, grid } = this.settings
     const end = this.tape.length
-    const [a, z] = loop ? [Math.round(loop.from * rate), Math.min(end, Math.round(loop.to * rate))] : [0, end]
+    let loop = this.settings.loop
+    const edges = () => (loop ? [Math.round(loop.from * rate), Math.min(end, Math.round(loop.to * rate))] : [0, end])
+    let [a, z] = edges()
     if (this.position >= this.tape.song.duration - 0.05) this.position = 0
     if (loop && (this.position < loop.from - 0.01 || this.position >= loop.to - 0.02)) this.position = loop.from
     let from = Math.round(this.position * rate)
@@ -269,6 +286,16 @@ export class Player {
       total = Math.max(1, Math.round((z - from) / (HOP * speed)))
     }
     measurePass()
+    /** Takes over a loop that changed while playing. */
+    const loopChanged = () => {
+      const now = this.settings.loop
+      if (now?.from === loop?.from && now?.to === loop?.to) return false
+      loop = now
+      ;[a, z] = edges()
+      measurePass()
+      return true
+    }
+    this.next = this.position
     const run = ++this.run
     this.playing = true
     this.onChange()
@@ -289,6 +316,7 @@ export class Player {
           await new Promise((r) => setTimeout(r, 60))
           if (run !== this.run) return
         }
+        loopChanged()
         let to: number
         let length: number
         let sound: Float32Array<ArrayBuffer>[][]
@@ -296,6 +324,7 @@ export class Player {
           to = Math.min(z, from + rate / 2)
           length = to - from
           sound = await this.tape.read(from, to)
+          if (loopChanged()) continue
           if (tail) {
             for (let k = 0; k < sound.length; k++)
               for (let c = 0; c < 2; c++)
@@ -311,6 +340,7 @@ export class Player {
           length = hops * HOP
           const low = Math.min(from, last ?? from) - SEARCH - HOP
           const data = await this.tape.read(low, Math.max(to, (last ?? 0) + HOP) + 3 * HOP + SEARCH)
+          if (loopChanged()) continue
           sound = data.map(() => [new Float32Array(length), new Float32Array(length)])
           for (let h = 0; h < hops; h++) {
             const place = Math.round(from + h * step)
@@ -336,6 +366,8 @@ export class Player {
         if (run !== this.run) return
         at = Math.max(at, Math.ceil((ctx.currentTime + 0.02) * rate))
         const when = at / rate
+        this.leaving.forEach((n) => n.stop(when))
+        this.leaving.clear()
         sound.forEach((channels, k) => {
           const buffer = ctx.createBuffer(2, length, rate)
           channels.forEach((data, c) => buffer.copyToChannel(data, c))
@@ -359,8 +391,10 @@ export class Player {
         if (this.pieces.length > 40) this.pieces.shift()
         at += length
         from = to
+        this.next = from / rate
         if (loop && from >= z) {
           from = a
+          this.next = from / rate
           last = null
           measurePass()
           if (this.settings.countInRepeat) {

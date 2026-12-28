@@ -14,9 +14,10 @@ import { Spinner } from "@/components/ui/spinner"
 import { getJson, post, putJson, type DrumData, type Job, type Note, type RhythmData, type SongData } from "@/lib/api"
 import { ALL_RULES, applyRules, type DrumSettings, type Hidden } from "@/lib/drum-rules"
 import { clock } from "@/lib/format"
+import { silenced, withoutPart } from "@/lib/mix"
 import { Player, type Settings } from "@/lib/player"
 import { AS_DETECTED, Grid, type RhythmSettings } from "@/lib/rhythm"
-import { canNotate } from "@/lib/stems"
+import { canNotate, stemLabel } from "@/lib/stems"
 import { useFrame, type LoopBars, type Studio, type Tab } from "@/lib/studio"
 import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
@@ -113,17 +114,19 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     countInRepeat: false,
     speed: 1,
   }))
+  const [mutePart, setMutePart] = useState(false)
   const settings = useMemo<Settings>(() => {
     const clamp = (bar: number) => Math.min(grid.lastBar, Math.max(grid.firstBar, bar))
     return {
       ...mix,
+      channels: withoutPart(mix.channels, tab === "practice" && mutePart ? stem : null),
       speed: tab === "practice" ? mix.speed : 1,
       countInRepeat: tab === "practice" && mix.countInRepeat,
       grid,
       notes: song.stems.map((s) => shown[s.name]),
       loop: loop.on ? { from: grid.barTime(clamp(loop.from)), to: grid.barTime(clamp(loop.to) + 1) } : null,
     }
-  }, [mix, grid, shown, loop, tab, song.stems])
+  }, [mix, grid, shown, loop, tab, song.stems, mutePart, stem])
 
   const [player] = useState(() => new Player(song, settings))
   useEffect(() => {
@@ -152,7 +155,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   }
 
   const studio: Studio = {
-    job, song, grid, rhythm, settings, loop, setLoop, player, playing, stem, setStem, notes, shown,
+    job, song, grid, rhythm, settings, mutePart, setMutePart, loop, setLoop, player, playing, stem, setStem, notes, shown,
     drums: { raw, settings: drumSettings, hidden },
     setDrums: (next) => {
       setDrumSettings(next)
@@ -201,6 +204,10 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     }
   })
 
+  // A solo or mute set on another screen, or on a stem that is folded away, must never look like lost sound.
+  const quiet = silenced(mix.channels)
+  const names = (list: number[]) => (list.length > 3 ? text.stemCount(list.length) : list.map((i) => stemLabel(song.stems[i].name)).join(", "))
+  const hearAll = () => setMix((old) => ({ ...old, channels: old.channels.map((c) => ({ ...c, muted: false, solo: false, volume: c.volume || 1 })) }))
   const finding = ["queued", "running"].includes(job.tasks?.rhythm ?? "")
   return (
     <>
@@ -220,6 +227,12 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
           <Button variant="secondary" size="lg" disabled={finding} title={text.rhythmMissing} onClick={() => studio.detect("rhythm")}>
             {finding && <Spinner />} {finding ? text.findingBeats : text.findBeats}
           </Button>
+        )}
+        {quiet && (
+          <div className="flex min-w-0 items-center gap-2 text-sm">
+            <span role="status">{"only" in quiet ? text.onlyPlays(names(quiet.only)) : text.mutedNow(names(quiet.muted))}</span>
+            <Button variant="secondary" onClick={hearAll}>{text.hearAll}</Button>
+          </div>
         )}
         {tab === "stems" && (
           <label className="ml-auto hidden w-44 items-center gap-3 text-sm text-muted-foreground md:flex">

@@ -19,6 +19,9 @@ export type Studio = {
   settings: Settings
   set: (change: Partial<Settings>) => void
   setChannel: (index: number, change: Partial<Settings["channels"][number]>) => void
+  /** Practice only: the part on the stand is silent. */
+  mutePart: boolean
+  setMutePart: (on: boolean) => void
   loop: LoopBars
   setLoop: (next: LoopBars) => void
   player: Player
