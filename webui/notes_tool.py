@@ -68,13 +68,35 @@ KIT = {35: 36, 37: 38, 39: 38, 40: 38, 44: 42, 53: 51, 59: 51, 52: 49, 55: 49, 5
 KIT.update({n: n for n in (36, 38, 42, 46, 51, 49, 50, 47, 43)})
 
 
-def hits(tracks):
-    found = sorted((float(on), KIT[int(p)]) for t in tracks if t.is_drum for on, _, p, _ in t.notes if int(p) in KIT)
+def ringing(wav, rate, times):
+    """How loud each hi-hat stays until the next one, in dB below its attack, above 7 kHz where little else sounds."""
+    spectrum = np.fft.rfft(wav)
+    spectrum[: int(7000 * len(wav) / rate)] = 0
+    power = np.fft.irfft(spectrum, len(wav)) ** 2
+    size = rate // 100
+    level = np.sqrt(np.convolve(power, np.ones(size) / size, "same"))
+    out = []
+    for t in times:
+        end = min([n for n in times if n > t + 0.045][:1] + [t + 0.4])
+        part = lambda a, b: level[int(a * rate): max(int(a * rate) + 1, int(b * rate))]  # noqa: E731
+        attack, tail = part(t, t + 0.04), part(t + 0.06, end - 0.015)
+        silent = not len(attack) or not len(tail) or attack.max() < 1e-5
+        out.append(None if silent else round(float(20 * np.log10(np.median(tail) / attack.max() + 1e-6)), 1))
+    return dict(zip(times, out))
+
+
+def hits(tracks, wav, rate):
+    """Every hit with its strength and, for hi-hats, how it rings. The drum rules in the browser use both."""
+    found = sorted((float(on), KIT[int(p)], float(v)) for t in tracks if t.is_drum for on, _, p, v in t.notes if int(p) in KIT)
     last, out = {}, []
-    for on, drum in found:
+    for on, drum, strength in found:
         if on - last.get(drum, -1) > 0.045:
-            out.append({"on": round(on, 3), "off": round(on + 0.1, 3), "p": drum})
+            out.append({"on": round(on, 3), "off": round(on + 0.1, 3), "p": drum, "v": round(strength)})
             last[drum] = on
+    ring = ringing(wav, rate, sorted({h["on"] for h in out if h["p"] in (42, 44, 46)}))
+    for h in out:
+        if ring.get(h["on"]) is not None and h["p"] in (42, 44, 46):
+            h["ring"] = ring[h["on"]]
     return out
 
 
@@ -82,7 +104,8 @@ def notes(path, name):
     from dettato import Dettato
     result = Dettato.from_pretrained(device()).transcribe(path)
     wav, rate = sf.read(path, dtype="float32", always_2d=True)
-    wav, out = wav.mean(1), hits(result.tracks) if name == "drums" else []
+    wav = wav.mean(1)
+    out = hits(result.tracks, wav, rate) if name == "drums" else []
     for track in [] if name == "drums" else result.tracks:
         if track.is_drum:
             continue

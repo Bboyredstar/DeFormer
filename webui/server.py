@@ -144,6 +144,8 @@ def run_task(job, task):
     if done.returncode:
         print(done.stderr[-2000:], flush=True)
         raise RuntimeError("detection failed")
+    if stem == "drums":     # what the model heard stays apart from the notes, which the user edits
+        shutil.copy(fresh, folder / "raw-drums.json")
     fresh.replace(target)
 
 
@@ -304,6 +306,27 @@ def get_notes(job_id: str):
 def put_notes(job_id: str, name: str, notes: Notes):
     stem_of(find(job_id), name)
     write_json(JOBS_DIR / job_id / f"notes-{name}.json", notes.model_dump())
+    return {}
+
+
+class DrumSettings(BaseModel):
+    """Which playability rules are on, and the hits the user brought back."""
+    rules: dict[Literal["repeat", "hat", "pedal", "hands"], bool]
+    keep: list[int] = Field([], max_length=20000)
+
+
+@app.get("/api/jobs/{job_id}/drums")
+def get_drums(job_id: str):
+    find(job_id)
+    folder = JOBS_DIR / job_id
+    raw = read_json(folder / "raw-drums.json")
+    return {"raw": raw and raw["notes"], "settings": read_json(folder / "drum-settings.json")}
+
+
+@app.put("/api/jobs/{job_id}/drums")
+def put_drums(job_id: str, settings: DrumSettings):
+    find(job_id)
+    write_json(JOBS_DIR / job_id / "drum-settings.json", settings.model_dump())
     return {}
 
 

@@ -1,0 +1,94 @@
+import type { Note } from "@/lib/api"
+import type { Grid } from "@/lib/rhythm"
+
+/** What the model heard. v: strength, 0-127. ring (hi-hats): how loud the sound stays until the next hi-hat, in dB below its attack. */
+export type RawHit = { id: number; on: number; p: number; v: number; ring?: number }
+export const RULES = ["repeat", "hat", "pedal", "hands"] as const
+export type Rule = (typeof RULES)[number]
+/** keep: hits the user brought back; no rule hides them again. */
+export type DrumSettings = { rules: Record<Rule, boolean>; keep: number[] }
+export const ALL_RULES: DrumSettings = { rules: { repeat: true, hat: true, pedal: true, hands: true }, keep: [] }
+export type Hidden = { note: Note; rule: Rule }
+
+const [SNARE, CLOSED, PEDAL, OPEN] = [38, 42, 44, 46]
+const CYMBALS = [CLOSED, OPEN, 51, 49]
+const HANDS = [SNARE, ...CYMBALS, 50, 47, 43]
+const FASTEST = 0.06 // seconds; one drum cannot be struck twice sooner than this
+const CLEARLY_LOUDER = 10 // strength
+const RINGS = -11 // dB; measured: closed hi-hats usually fall below -18, open ones stay above -8
+
+export const isHat = (p: number) => p === CLOSED || p === PEDAL || p === OPEN
+export const slotOf = (note: { on: number }, grid: Grid) => Math.round(grid.beatAt(note.on) * grid.unit)
+
+/**
+ * Hides hits that a drummer could not play. It never changes the notes: hits that the user added, changed or
+ * brought back always stay, and switching a rule off shows its hits again.
+ */
+export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }: DrumSettings, grid: Grid) {
+  const heard = new Map(raw?.map((h) => [h.id, h]))
+  const hidden = new Map<number, Hidden>()
+  const model = (n: Note) => {
+    const h = heard.get(n.id)
+    return h && h.p === n.p && Math.abs(h.on - n.on) < 0.002 ? h : undefined
+  }
+  const fixed = (n: Note) => keep.includes(n.id) || (!!raw && !model(n))
+  const strength = (n: Note) => model(n)?.v ?? 64
+  const hide = (note: Note, rule: Rule) => hidden.set(note.id, { note, rule })
+  /** Hides the loser, unless the user wants it; then the other one goes. */
+  const settle = (loser: Note, winner: Note, rule: Rule) => {
+    if (!fixed(loser)) hide(loser, rule)
+    else if (!fixed(winner)) hide(winner, rule)
+  }
+  const sorted = [...notes].sort((a, b) => a.on - b.on)
+
+  if (rules.repeat) {
+    const last = new Map<number, Note>()
+    for (const n of sorted) {
+      const before = last.get(n.p)
+      if (before && (n.on - before.on < FASTEST || slotOf(n, grid) === slotOf(before, grid)))
+        settle(...((strength(n) > strength(before) ? [before, n] : [n, before]) as [Note, Note]), "repeat")
+      if (!hidden.has(n.id)) last.set(n.p, n)
+    }
+  }
+
+  const steps = new Map<number, Note[]>()
+  for (const n of sorted) {
+    const at = slotOf(n, grid)
+    steps.set(at, [...(steps.get(at) ?? []), n])
+  }
+  for (const step of steps.values()) {
+    const find = (p: number) => step.find((n) => n.p === p && !hidden.has(n.id))
+    if (rules.hat) {
+      const [closed, open] = [find(CLOSED), find(OPEN)]
+      if (closed && open) {
+        const louder = strength(open) - strength(closed)
+        const ring = model(open)?.ring ?? model(closed)?.ring ?? -Infinity
+        const isOpen = Math.abs(louder) > CLEARLY_LOUDER ? louder > 0 : ring > RINGS
+        if (isOpen) settle(closed, open, "hat")
+        else settle(open, closed, "hat")
+      }
+      const [stick, pedal] = [find(CLOSED), find(PEDAL)]
+      if (stick && pedal) {
+        if (strength(pedal) > strength(stick)) settle(stick, pedal, "hat")
+        else settle(pedal, stick, "hat")
+      }
+    }
+    if (rules.pedal) {
+      const [pedal, open] = [find(PEDAL), find(OPEN)]
+      if (pedal && open) settle(pedal, open, "pedal")
+    }
+    if (rules.hands) {
+      let hands = step.filter((n) => HANDS.includes(n.p) && !hidden.has(n.id))
+      while (new Set(hands.map((n) => n.p)).size > 2) {
+        // Cymbals leak into a snare hit more often than the other way round.
+        const bleed = hands.some((n) => CYMBALS.includes(n.p) && !fixed(n))
+        const free = hands.filter((n) => !fixed(n) && !(bleed && n.p === SNARE))
+        if (!free.length) break
+        const weakest = free.reduce((a, b) => (strength(b) < strength(a) ? b : a))
+        hide(weakest, "hands")
+        hands = hands.filter((n) => n !== weakest)
+      }
+    }
+  }
+  return { kept: notes.filter((n) => !hidden.has(n.id)), hidden: [...hidden.values()].sort((a, b) => a.note.on - b.note.on) }
+}

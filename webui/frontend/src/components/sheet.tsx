@@ -9,7 +9,7 @@ import { drawScreen } from "@/lib/verovio"
 
 /** Everything needed to print or export the notes of one stem. */
 export function makeScore(studio: Studio, stem: string) {
-  const notes = studio.notes[stem] ?? []
+  const notes = studio.shown[stem] ?? []
   const chords = quantize(notes, studio.grid, stem === "drums")
   const clef = chooseClef(stem, notes)
   const fifths = stem === "drums" ? 0 : findKey(notes)
@@ -19,6 +19,9 @@ export function makeScore(studio: Studio, stem: string) {
 }
 
 type Bar = { left: number; right: number; top: number; bottom: number; staffTop: number; staffBottom: number; stops: { at: number; x: number }[] }
+
+/** The highlight starts just above the bar number, clear of the title. */
+const bandTop = (b: Bar) => Math.max(b.top, b.staffTop - 44)
 
 /** Reads back where the engraver put bars and notes, relative to the drawing. */
 function measure(box: HTMLElement, marks: { id: string; at: number }[], first: number, size: number): Bar[] {
@@ -64,11 +67,14 @@ export function Sheet(props: {
   /** Set while adding notes: receives the sixteenth and the pitch under the pointer. */
   onAdd?: (at: number, pitch: number) => void
   showLow?: boolean
-  showLoop?: boolean
+  /** Shows the loop and lets the user choose it: drag with a mouse, or tap two bars while `selecting`. */
+  onLoop?: (from: number, to: number) => void
+  selecting?: boolean
+  onAnchor?: (chosen: boolean) => void
 }) {
-  const { studio, stem, scale, picked, showLow, showLoop } = props
+  const { studio, stem, scale, picked, showLow, onLoop, selecting, onAnchor } = props
   const { grid, player, loop } = studio
-  const notes = studio.notes[stem]
+  const notes = studio.shown[stem]
   const { credit, name } = studio.job
   const frame = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -78,6 +84,10 @@ export function Sheet(props: {
   const [width, setWidth] = useState(0)
   const [bars, setBars] = useState<Bar[]>([])
   const [failed, setFailed] = useState(false)
+  const [draft, setDraft] = useState<{ from: number; to: number } | null>(null)
+  const drag = useRef<{ fixed: number; x: number; y: number; moved: boolean } | null>(null)
+  const dragged = useRef(false)
+  const anchor = useRef<number | null>(null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const score = useMemo(() => makeScore(studio, stem), [notes, grid, stem, name, credit])
 
@@ -145,7 +155,65 @@ export function Sheet(props: {
     }
   })
 
+  useEffect(() => {
+    if (!selecting) anchor.current = null
+  }, [selecting])
+
+  /** The bar under the pointer, or the nearest one on that line. */
+  const barUnder = (e: React.MouseEvent) => {
+    const origin = box.current!.getBoundingClientRect()
+    const [x, y] = [e.clientX - origin.left, e.clientY - origin.top]
+    const away = (v: number, a: number, b: number) => Math.max(0, a - v, v - b)
+    let best = { index: 0, distance: Infinity }
+    bars.forEach((b, index) => {
+      const distance = away(y, b.top, b.bottom) * 1000 + away(x, b.left, b.right)
+      if (distance < best.distance) best = { index, distance }
+    })
+    return grid.firstBar + best.index
+  }
+  const range = (a: number, b: number) => ({ from: Math.min(a, b), to: Math.max(a, b) })
+  const hold = (e: React.PointerEvent, fixed: number, moved = false) => {
+    drag.current = { fixed, x: e.clientX, y: e.clientY, moved }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const pull = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d || (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8)) return
+    d.moved = true
+    setDraft(range(d.fixed, barUnder(e)))
+  }
+  const release = (e: React.PointerEvent) => {
+    const d = drag.current
+    drag.current = null
+    setDraft(null)
+    if (!d?.moved || !onLoop) return
+    dragged.current = true // the click that follows is not a tap
+    setTimeout(() => (dragged.current = false))
+    const { from, to } = range(d.fixed, barUnder(e))
+    onLoop(from, to)
+  }
+  const drop = () => {
+    drag.current = null
+    setDraft(null)
+  }
+
   const click = (e: React.MouseEvent) => {
+    if (dragged.current || !bars.length) return
+    if (selecting && onLoop) {
+      const bar = barUnder(e)
+      if (anchor.current === null) {
+        anchor.current = bar
+        setDraft({ from: bar, to: bar })
+        onAnchor?.(true)
+      } else {
+        const { from, to } = range(anchor.current, bar)
+        anchor.current = null
+        setDraft(null)
+        onAnchor?.(false)
+        onLoop(from, to)
+      }
+      return
+    }
     const origin = box.current!.getBoundingClientRect()
     const x = e.clientX - origin.left
     const y = e.clientY - origin.top
@@ -175,6 +243,8 @@ export function Sheet(props: {
     player.seek(grid.timeAt(bar.stops[i].at / grid.unit))
   }
 
+  const section = draft ?? (onLoop && loop.on ? { from: loop.from, to: loop.to } : null)
+  const marked = section ? bars.slice(Math.max(0, section.from - grid.firstBar), section.to - grid.firstBar + 1) : []
   return (
     <div className="mx-auto mb-6 w-full max-w-[1180px] bg-white px-2 pt-5 pb-7 text-[#17181b] shadow-2xl md:w-[calc(100%-2rem)] md:rounded-sm md:px-5">
       <h2 className="text-center text-xl leading-tight font-semibold md:text-2xl">{name}</h2>
@@ -184,11 +254,19 @@ export function Sheet(props: {
         {credit && `, ${text.by(credit.artist)}, ${credit.license}`}
       </p>
       <div ref={frame} className="relative min-h-40">
-        {showLoop && loop.on &&
-          bars.slice(loop.from - grid.firstBar, loop.to - grid.firstBar + 1).map((b, i) => (
-            <div key={i} className="absolute bg-[#fff0b8]" style={{ left: b.left, width: b.right - b.left, top: b.top, height: b.bottom - b.top }} />
+        {marked.map((b, i) => (
+          <div key={i} data-loop className="absolute bg-[#fff0b8]" style={{ left: b.left, width: b.right - b.left, top: bandTop(b), height: b.bottom - bandTop(b) }} />
+        ))}
+        <div ref={box} className={props.onAdd ? "score relative cursor-crosshair" : "score relative"} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click}
+          onPointerDown={(e) => { if (onLoop && !selecting && bars.length && e.pointerType === "mouse" && e.button === 0) hold(e, barUnder(e)) }}
+          onPointerMove={pull} onPointerUp={release} onPointerCancel={drop} />
+        {onLoop && !selecting && marked.length > 0 &&
+          [{ b: marked[0], x: marked[0].left, fixed: section!.to, edge: "from" }, { b: marked.at(-1)!, x: marked.at(-1)!.right, fixed: section!.from, edge: "to" }].map(({ b, x, fixed, edge }) => (
+            <div key={edge} data-edge={edge} aria-hidden className="absolute z-10 flex w-6 -translate-x-1/2 cursor-ew-resize touch-none justify-center select-none" style={{ left: Math.min(Math.max(12, x), width - 12), top: b.staffTop - 8, height: b.staffBottom - b.staffTop + 28 }}
+              onPointerDown={(e) => hold(e, fixed, true)} onPointerMove={pull} onPointerUp={release} onPointerCancel={drop}>
+              <div className="h-full w-1.5 rounded-full bg-[#c99700]" />
+            </div>
           ))}
-        <div ref={box} className={props.onAdd ? "score relative cursor-crosshair" : "score relative"} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click} />
         <div ref={head} className="pointer-events-none absolute top-0 left-0 w-[3px] scroll-my-24 rounded-full bg-[#e0a800]/80" hidden={!bars.length} />
         {!bars.length && (
           <p className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-[#565a62]">

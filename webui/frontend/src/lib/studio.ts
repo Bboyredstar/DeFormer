@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 
 import type { Job, Note, SongData } from "@/lib/api"
+import type { DrumSettings, Hidden, RawHit } from "@/lib/drum-rules"
 import type { Player, Settings } from "@/lib/player"
 import type { Grid, RhythmSettings } from "@/lib/rhythm"
 
@@ -24,7 +25,11 @@ export type Studio = {
   playing: boolean
   stem: number
   setStem: (index: number) => void
+  /** All stored notes, and the ones to draw, play and export: drum rules hide some hits. */
   notes: Record<string, Note[]>
+  shown: Record<string, Note[]>
+  drums: { raw: RawHit[] | null; settings: DrumSettings; hidden: Hidden[] }
+  setDrums: (next: DrumSettings) => void
   editNotes: (stem: string, next: Note[]) => void
   undo: (stem: string) => void
   canUndo: (stem: string) => boolean

@@ -1,6 +1,3 @@
-import type { Note } from "@/lib/api"
-import type { Grid } from "@/lib/rhythm"
-
 /** The kit: General MIDI number, place on the staff (step and octave as in MusicXML) and notehead. */
 export type Drum = { midi: number; step: string; octave: number; head?: "x" | "circle-x" }
 export const DRUMS: Drum[] = [
@@ -8,6 +5,7 @@ export const DRUMS: Drum[] = [
   { midi: 38, step: "C", octave: 5 },
   { midi: 42, step: "G", octave: 5, head: "x" },
   { midi: 46, step: "G", octave: 5, head: "circle-x" },
+  { midi: 44, step: "D", octave: 4, head: "x" },
   { midi: 51, step: "F", octave: 5, head: "x" },
   { midi: 49, step: "A", octave: 5, head: "x" },
   { midi: 50, step: "E", octave: 5 },
@@ -15,15 +13,6 @@ export const DRUMS: Drum[] = [
   { midi: 43, step: "A", octave: 4 },
 ]
 export const drumOf = (midi: number) => DRUMS.find((d) => d.midi === midi) ?? DRUMS[1]
-
-/** One hit per drum on each sixteenth, so a hit that was found twice is neither drawn nor heard twice. */
-export function mergeHits(notes: Note[], grid: Grid) {
-  const seen = new Set<string>()
-  return notes.filter((n) => {
-    const key = `${Math.round(grid.beatAt(n.on) * grid.unit)}:${n.p}`
-    return !seen.has(key) && seen.add(key)
-  })
-}
 
 const noises = new WeakMap<BaseAudioContext, AudioBuffer>()
 function noise(ctx: BaseAudioContext) {
@@ -65,6 +54,7 @@ export function hit(ctx: BaseAudioContext, to: AudioNode, at: number, midi: numb
   switch (midi) {
     case 36: return [skin(130, 45, 0.8, 0.25)]
     case 42: return [hiss(7500, 0.18, 0.05)]
+    case 44: return [hiss(6000, 0.1, 0.06)]
     case 46: return [hiss(7000, 0.18, 0.3)]
     case 51: return [hiss(6000, 0.1, 0.4), skin(3100, 3000, 0.04, 0.3)]
     case 49: return [hiss(4000, 0.22, 0.9)]

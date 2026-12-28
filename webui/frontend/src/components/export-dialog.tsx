@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button"
 import { Dialog } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { downloadUrl } from "@/lib/api"
-import { mergeHits } from "@/lib/drums"
 import { save } from "@/lib/format"
 import { renderSong } from "@/lib/render"
 import { midi } from "@/lib/score"
@@ -25,7 +24,7 @@ export function ExportDialog({ studio, open, onOpenChange }: { studio: Studio; o
   const [metronome, setMetronome] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pages, setPages] = useState<{ stem: string; svg: string[] }>()
-  const stems = song.stems.map((s) => s.name).filter((name) => studio.notes[name]?.length)
+  const stems = song.stems.map((s) => s.name).filter((name) => studio.shown[name]?.length)
   const options = [
     { value: "mix", label: text.exportMix },
     { value: "stems", label: text.exportStems },
@@ -47,7 +46,7 @@ export function ExportDialog({ studio, open, onOpenChange }: { studio: Studio; o
       link.click()
     } else if (kind === "mix") save(await renderSong(song, settings, { mix: true, metronome }), `${base} - mix${metronome ? " with metronome" : ""}.wav`)
     else if (kind === "click") save(await renderSong(song, settings, { mix: false, metronome: true }), `${base} - metronome.wav`)
-    else if (kind === "midi") save(midi(stem === "drums" ? mergeHits(studio.notes[stem], grid) : studio.notes[stem], grid, stemLabel(stem), stem === "drums" ? "drums" : (PROGRAMS[stem] ?? 0)), `${base}.mid`)
+    else if (kind === "midi") save(midi(studio.shown[stem], grid, stemLabel(stem), stem === "drums" ? "drums" : (PROGRAMS[stem] ?? 0)), `${base}.mid`)
     else if (kind === "xml") save(new Blob([makeScore(studio, stem).xml], { type: "application/vnd.recordare.musicxml+xml" }), `${base}.musicxml`)
     else {
       setPages({ stem, svg: await drawPages(makeScore(studio, stem).xml) })

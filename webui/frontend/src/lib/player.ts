@@ -16,12 +16,15 @@ export type Settings = {
   metronome: boolean
   metronomeVolume: number
   countIn: boolean
+  countInRepeat: boolean
   loop: { from: number; to: number } | null
   speed: number
 }
 
 export const audibleLevel = (all: Channel[], i: number) =>
   (all.some((c) => c.solo) ? all[i].solo : !all[i].muted) ? all[i].volume : 0
+
+const SEAM = 220 // samples; blends the loop end into its start without a click
 
 const RISE = Float32Array.from({ length: HOP }, (_, i) => 0.5 - 0.5 * Math.cos((Math.PI * (i + 0.5)) / HOP))
 
@@ -250,6 +253,16 @@ export class Player {
     if (loop && (this.position < loop.from - 0.01 || this.position >= loop.to - 0.02)) this.position = loop.from
     let from = Math.round(this.position * rate)
     let last: number | null = null // where the previous stretch window was taken from
+    let tail: Float32Array[][] | null = null // sound that fades out under the next window
+    let begin = from // this pass: where it started, how many stretch windows it has and how many are done
+    let total = 0
+    let done = 0
+    const measurePass = () => {
+      begin = from
+      done = 0
+      total = Math.max(1, Math.round((z - from) / (HOP * speed)))
+    }
+    measurePass()
     const run = ++this.run
     this.playing = true
     this.onChange()
@@ -257,11 +270,14 @@ export class Player {
       await this.tape.read(from, from + 1)
       if (run !== this.run) return
       let at = Math.ceil((ctx.currentTime + 0.08) * rate) // in samples of the audio clock
-      if (countIn) {
+      const count = () => {
         const beat = Math.round((60 / grid.bpm / speed) * rate)
+        const start = from / rate
+        this.pieces.push({ at: at / rate, from: start, to: start, speed: 0 })
         for (let i = 0; i < grid.perBar; i++) this.keep(click(ctx, this.counter!, (at + i * beat) / rate, i === 0))
         at += grid.perBar * beat
       }
+      if (countIn) count()
       while (from < end) {
         while (at / rate - ctx.currentTime > AHEAD) {
           await new Promise((r) => setTimeout(r, 60))
@@ -274,30 +290,43 @@ export class Player {
           to = Math.min(z, from + rate / 2)
           length = to - from
           sound = await this.tape.read(from, to)
+          if (tail) {
+            for (let k = 0; k < sound.length; k++)
+              for (let c = 0; c < 2; c++)
+                for (let i = 0; i < Math.min(SEAM, length); i++) sound[k][c][i] = (sound[k][c][i] * i + tail[k][c][i] * (SEAM - i)) / SEAM
+            tail = null
+          }
         } else {
-          const step = HOP * speed
-          const hops = Math.max(1, Math.min(20, Math.round((z - from) / step)))
-          to = Math.min(z, Math.round(from + hops * step))
+          // Whole windows fill the pass exactly, so a loop always has the same length.
+          const step = (z - begin) / total
+          const hops = Math.min(20, total - done)
+          done += hops
+          to = done === total ? z : Math.round(begin + done * step)
           length = hops * HOP
           const low = Math.min(from, last ?? from) - SEARCH - HOP
           const data = await this.tape.read(low, Math.max(to, (last ?? 0) + HOP) + 3 * HOP + SEARCH)
           sound = data.map(() => [new Float32Array(length), new Float32Array(length)])
           for (let h = 0; h < hops; h++) {
             const place = Math.round(from + h * step)
-            const jump = last === null || Math.abs(place - last - step) > 4 * HOP
-            const take: number = jump ? place : place + align(data, last! + HOP - low, place - low)
+            const take: number = last === null ? place : place + align(data, last! + HOP - low, place - low)
             for (let k = 0; k < data.length; k++)
               for (let c = 0; c < 2; c++) {
                 const source = data[k][c]
                 const target = sound[k][c]
                 for (let i = 0; i < HOP; i++) {
-                  const before = jump ? 0 : source[last! + HOP - low + i] * (1 - RISE[i])
-                  target[h * HOP + i] = before + source[take - low + i] * RISE[i]
+                  const before: number = last !== null ? source[last + HOP - low + i] : (tail?.[k][c][i] ?? 0)
+                  target[h * HOP + i] = before * (1 - RISE[i]) + source[take - low + i] * RISE[i]
                 }
               }
             last = take
+            tail = null
           }
+          const after = last! + HOP - low
+          tail = data.map((stem) => stem.map((channel) => channel.slice(after, after + HOP)))
         }
+        if (loop && this.settings.countInRepeat && to >= z)
+          for (const stem of sound)
+            for (const channel of stem) for (let i = 1; i <= Math.min(SEAM, length); i++) channel[length - i] *= i / SEAM
         if (run !== this.run) return
         at = Math.max(at, Math.ceil((ctx.currentTime + 0.02) * rate))
         const when = at / rate
@@ -324,7 +353,15 @@ export class Player {
         if (this.pieces.length > 40) this.pieces.shift()
         at += length
         from = to
-        if (loop && from >= z) from = a
+        if (loop && from >= z) {
+          from = a
+          last = null
+          measurePass()
+          if (this.settings.countInRepeat) {
+            tail = null
+            count()
+          } else if (speed === 1) tail = await this.tape.read(z, z + SEAM)
+        }
       }
       await new Promise((r) => setTimeout(r, Math.max(0, (at / rate - ctx.currentTime) * 1000)))
       if (run !== this.run) return

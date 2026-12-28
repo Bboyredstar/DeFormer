@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react"
 
 import { Choice, Switch, Tools } from "@/components/controls"
+import { DrumRules } from "@/components/drum-rules"
 import { Sheet } from "@/components/sheet"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import type { Note } from "@/lib/api"
+import { isHat, slotOf } from "@/lib/drum-rules"
 import { DRUMS } from "@/lib/drums"
 import type { Source } from "@/lib/player"
 import { quantize, slotTime } from "@/lib/score"
@@ -61,17 +63,26 @@ export function NotesView({ studio }: { studio: Studio }) {
   const [length, setLength] = useState(4)
   const [drum, setDrum] = useState(38)
   const drums = stem === "drums"
-  const note = notes?.find((n) => n.id === picked)
-  const chord = note && quantize(notes!, grid, drums).find((c) => c.notes.includes(note))
+  const shown = studio.shown[stem] as Note[] | undefined
+  const note = shown?.find((n) => n.id === picked)
+  const chord = note && quantize(shown!, grid, drums).find((c) => c.notes.includes(note))
 
   // The same pitch found twice on one sixteenth is drawn once, so both change together.
-  const slot = (n: Note) => Math.round(grid.beatAt(n.on) * grid.unit)
+  const slot = (n: Note) => slotOf(n, grid)
   const same = (n: Note) => n.id === picked || (!!note && n.p === note.p && slot(n) === slot(note))
-  const change = (edit: (n: Note) => Note) => notes && studio.editNotes(stem, notes.map((n) => (same(n) ? edit(n) : n)))
+  // An edit settles its step: hits that the drum rules had hidden there do not come back in its place.
+  const buried = new Set(drums && note ? studio.drums.hidden.filter((h) => slot(h.note) === slot(note)).map((h) => h.note.id) : [])
+  const change = (edit: (n: Note) => Note) => notes && studio.editNotes(stem, notes.filter((n) => !buried.has(n.id)).map((n) => (same(n) ? edit(n) : n)))
+  const setDrumOf = (p: number) => {
+    if (!note || p === note.p) return
+    // A hi-hat has one state, so the chosen one replaces the others on its step.
+    const gone = (n: Note) => buried.has(n.id) || (!same(n) && slot(n) === slot(note) && (n.p === p || (isHat(p) && isHat(n.p))))
+    studio.editNotes(stem, notes!.filter((n) => !gone(n)).map((n) => (n === note ? { ...n, p } : n)).filter((n) => n.id === note.id || !same(n)))
+  }
   const move = (by: number) => change((n) => ({ ...n, p: Math.min(108, Math.max(21, n.p + by)), low: false }))
   const remove = () => {
     if (!note) return
-    studio.editNotes(stem, notes!.filter((n) => !same(n)))
+    studio.editNotes(stem, notes!.filter((n) => !same(n) && !buried.has(n.id)))
     setPicked(null)
   }
   const undo = () => {
@@ -90,10 +101,13 @@ export function NotesView({ studio }: { studio: Studio }) {
     const p = drums ? drum : pitch
     const place = Math.round(at / step) * step
     const on = Math.max(0, slotTime(grid, place))
-    const twin = drums && notes!.find((n) => n.p === p && slot(n) === place)
-    if (twin) return setPicked(twin.id)
+    if (drums) {
+      const twin = shown!.find((n) => n.p === p && slot(n) === place)
+      if (twin) return setPicked(twin.id)
+    }
+    const rest = drums ? notes!.filter((n) => slot(n) !== place || !(n.p === p || (isHat(p) && isHat(n.p)))) : notes!
     const id = Math.max(-1, ...notes!.map((n) => n.id)) + 1
-    studio.editNotes(stem, [...notes!, { id, on, off: drums ? on + 0.1 : Math.max(on + 0.03, slotTime(grid, place + length)), p, exact: !drums }].sort((a, b) => a.on - b.on))
+    studio.editNotes(stem, [...rest, { id, on, off: drums ? on + 0.1 : Math.max(on + 0.03, slotTime(grid, place + length)), p, exact: !drums }].sort((a, b) => a.on - b.on))
     setPicked(id)
   }
 
@@ -123,7 +137,7 @@ export function NotesView({ studio }: { studio: Studio }) {
     )
   const sources: [Source, string][] = [["recording", text.recording], ["notes", text.notesOnly], ["both", text.both]]
   const low = notes.filter((n) => n.low).length
-  const shown = chord ? chord.length : length
+  const lasts = chord ? chord.length : length
   return (
     <>
       <Tools>
@@ -142,7 +156,7 @@ export function NotesView({ studio }: { studio: Studio }) {
             value={String(note?.p ?? drum)}
             onChange={(value) => {
               setDrum(Number(value))
-              if (note) change((n) => ({ ...n, p: Number(value) }))
+              setDrumOf(Number(value))
             }}
             options={DRUMS.map((d) => ({ value: String(d.midi), label: text.drums[d.midi] }))}
           />
@@ -152,7 +166,7 @@ export function NotesView({ studio }: { studio: Studio }) {
         <Button variant="secondary" size="lg" disabled={!note} onClick={() => move(-1)} title="↓, Shift+↓: octave">{text.lower}</Button>
         <Choice
           label={text.length}
-          value={String(text.lengths[shown] ? shown : length)}
+          value={String(text.lengths[lasts] ? lasts : length)}
           onChange={(value) => resize(Number(value))}
           options={Object.entries(text.lengths).map(([value, label]) => ({ value, label }))}
         />
@@ -165,6 +179,7 @@ export function NotesView({ studio }: { studio: Studio }) {
           {drums && `${text.experimental}. `}{text.draft}{low > 0 && `, ${text.unsure(low)}`}. {drums ? (adding ? text.addHitHint : text.selectHitHint) : adding ? text.addHint : text.selectHint} <span role="status">{studio.saving ? text.saving : studio.canUndo(stem) ? text.saved : ""}</span>
         </p>
       </Tools>
+      {drums && <DrumRules studio={studio} />}
       <Sheet studio={studio} stem={stem} scale={45} picked={picked} onPick={setPicked} onAdd={adding ? add : undefined} showLow />
     </>
   )

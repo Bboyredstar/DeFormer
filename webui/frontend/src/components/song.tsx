@@ -11,8 +11,8 @@ import { Tracks } from "@/components/tracks"
 import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
-import { getJson, post, putJson, type Job, type Note, type RhythmData, type SongData } from "@/lib/api"
-import { mergeHits } from "@/lib/drums"
+import { getJson, post, putJson, type DrumData, type Job, type Note, type RhythmData, type SongData } from "@/lib/api"
+import { ALL_RULES, applyRules, type DrumSettings, type Hidden } from "@/lib/drum-rules"
 import { clock } from "@/lib/format"
 import { Player, type Settings } from "@/lib/player"
 import { AS_DETECTED, Grid, type RhythmSettings } from "@/lib/rhythm"
@@ -21,7 +21,7 @@ import { useFrame, type LoopBars, type Studio, type Tab } from "@/lib/studio"
 import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
 
-type Loaded = { song: SongData; rhythm: RhythmData; notes: Record<string, Note[]> }
+type Loaded = { song: SongData; rhythm: RhythmData; notes: Record<string, Note[]>; drums: DrumData }
 type Props = { job: Job; tab: Tab; onTab: (tab: Tab) => void; exporting: boolean; onExporting: (open: boolean) => void; onChanged: () => void }
 
 export function Song(props: Props) {
@@ -29,8 +29,8 @@ export function Song(props: Props) {
   const [data, setData] = useState<Loaded>()
   useEffect(() => {
     let current = true
-    Promise.all([getJson<SongData>(`/${id}`), getJson<RhythmData>(`/${id}/rhythm`), getJson<Record<string, Note[]>>(`/${id}/notes`)]).then(
-      ([song, rhythm, notes]) => current && setData({ song, rhythm, notes }),
+    Promise.all([getJson<SongData>(`/${id}`), getJson<RhythmData>(`/${id}/rhythm`), getJson<Record<string, Note[]>>(`/${id}/notes`), getJson<DrumData>(`/${id}/drums`)]).then(
+      ([song, rhythm, notes, drums]) => current && setData({ song, rhythm, notes, drums }),
       report(text.openFailed)
     )
     return () => {
@@ -38,6 +38,19 @@ export function Song(props: Props) {
     }
   }, [id])
   return data ? <Desk {...props} {...data} /> : <Spinner className="mx-auto my-[20vh] size-6" />
+}
+
+const loopKey = (id: string) => `stemroom.loop.${id}`
+/** The section chosen last time, or the first four bars, switched off. */
+function savedLoop(id: string, grid: Grid): LoopBars {
+  const fallback = { on: false, from: 0, to: Math.min(3, grid.lastBar) }
+  try {
+    const { on, from, to } = JSON.parse(localStorage.getItem(loopKey(id)) ?? "null") ?? fallback
+    const fits = Number.isInteger(from) && Number.isInteger(to) && from >= grid.firstBar && from <= to && to <= grid.lastBar
+    return fits ? { on: !!on, from, to } : fallback
+  } catch {
+    return fallback
+  }
 }
 
 function Lcd({ studio }: { studio: Studio }) {
@@ -69,10 +82,12 @@ function Lcd({ studio }: { studio: Studio }) {
   )
 }
 
-function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm: saved, notes: savedNotes }: Props & Loaded) {
+function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm: saved, notes: savedNotes, drums: savedDrums }: Props & Loaded) {
   const [detected, setDetected] = useState(saved.detected)
   const [rhythm, setRhythmState] = useState<RhythmSettings>(saved.settings ?? AS_DETECTED)
   const [notes, setNotes] = useState(savedNotes)
+  const [raw, setRaw] = useState(savedDrums.raw)
+  const [drumSettings, setDrumSettings] = useState<DrumSettings>(savedDrums.settings ?? ALL_RULES)
   const [history, setHistory] = useState<Record<string, Note[][]>>({})
   const [unsaved, setUnsaved] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -83,12 +98,19 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     return usable.find((i) => savedNotes[song.stems[i].name]) ?? usable[0] ?? 0
   })
   const grid = useMemo(() => new Grid(detected, rhythm, song.duration), [detected, rhythm, song.duration])
-  const [loop, setLoop] = useState<LoopBars>(() => ({ on: false, from: 0, to: Math.min(3, grid.lastBar) }))
+  const [loop, setLoop] = useState(() => savedLoop(job.id, grid))
+  useEffect(() => localStorage.setItem(loopKey(job.id), JSON.stringify(loop)), [job.id, loop])
+  const { shown, hidden } = useMemo<{ shown: Record<string, Note[]>; hidden: Hidden[] }>(() => {
+    if (!notes.drums) return { shown: notes, hidden: [] }
+    const { kept, hidden } = applyRules(notes.drums, raw, drumSettings, grid)
+    return { shown: { ...notes, drums: kept }, hidden }
+  }, [notes, raw, drumSettings, grid])
   const [mix, setMix] = useState(() => ({
     channels: song.stems.map((): Settings["channels"][number] => ({ volume: 1, pan: 0, muted: false, solo: false, source: "recording" })),
     metronome: false,
     metronomeVolume: 0.7,
     countIn: false,
+    countInRepeat: false,
     speed: 1,
   }))
   const settings = useMemo<Settings>(() => {
@@ -96,11 +118,12 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     return {
       ...mix,
       speed: tab === "practice" ? mix.speed : 1,
+      countInRepeat: tab === "practice" && mix.countInRepeat,
       grid,
-      notes: song.stems.map((s) => (s.name === "drums" && notes.drums ? mergeHits(notes.drums, grid) : notes[s.name])),
+      notes: song.stems.map((s) => shown[s.name]),
       loop: loop.on ? { from: grid.barTime(clamp(loop.from)), to: grid.barTime(clamp(loop.to) + 1) } : null,
     }
-  }, [mix, grid, notes, loop, tab, song.stems])
+  }, [mix, grid, shown, loop, tab, song.stems])
 
   const [player] = useState(() => new Player(song, settings))
   useEffect(() => {
@@ -115,6 +138,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     if (!finished) return
     getJson<RhythmData>(`/${job.id}/rhythm`).then((r) => setDetected((old) => old ?? r.detected), () => {})
     getJson<Record<string, Note[]>>(`/${job.id}/notes`).then((all) => setNotes((old) => ({ ...all, ...old })), () => {})
+    getJson<DrumData>(`/${job.id}/drums`).then((d) => setRaw((old) => old ?? d.raw), () => {})
   }, [finished, job.id])
 
   const queue = useRef<Promise<unknown>>(Promise.resolve())
@@ -128,7 +152,12 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   }
 
   const studio: Studio = {
-    job, song, grid, rhythm, settings, loop, setLoop, player, playing, stem, setStem, notes,
+    job, song, grid, rhythm, settings, loop, setLoop, player, playing, stem, setStem, notes, shown,
+    drums: { raw, settings: drumSettings, hidden },
+    setDrums: (next) => {
+      setDrumSettings(next)
+      store("drums", next)
+    },
     setRhythm: (next) => {
       setRhythmState(next)
       store("rhythm", next)

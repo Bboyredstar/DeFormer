@@ -1,3 +1,4 @@
+import type { DrumSettings, RawHit } from "@/lib/drum-rules"
 import type { Detected, RhythmSettings } from "@/lib/rhythm"
 import { text } from "@/lib/text"
 
@@ -38,5 +39,6 @@ export const putJson = (path: string, body: unknown) =>
 export const post = (path: string, body?: FormData) => api(path, { method: "POST", body })
 
 export type RhythmData = { detected: Detected | null; settings: RhythmSettings | null }
+export type DrumData = { raw: RawHit[] | null; settings: DrumSettings | null }
 export const downloadUrl = (id: string, name: string) => `/api/jobs/${id}/download/${name}`
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
