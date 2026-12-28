@@ -188,6 +188,12 @@ export class Player {
     if (resume) void this.play(false)
     else this.onChange()
   }
+  /** Lets the user hear one note of a stem, whether or not the song plays. */
+  sound(stem: string, pitch: number) {
+    const ctx = this.ctx ?? this.open()
+    void ctx.resume()
+    playNote(ctx, ctx.destination, stem, ctx.currentTime + 0.01, 0.3, pitch)
+  }
   dispose() {
     this.halt()
     void this.ctx?.close()

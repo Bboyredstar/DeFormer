@@ -21,8 +21,8 @@ export type Job = {
 export type Stem = { name: string; db: number; peaks: number[] }
 export type SongData = Job & { duration: number; rate: number; stems: Stem[] }
 /** Times are seconds in the recording, so a corrected rhythm never moves or erases a note.
- *  low: the pitch check disagrees. exact: the user chose this length. */
-export type Note = { id: number; on: number; off: number; p: number; low?: boolean; exact?: boolean }
+ *  low: the pitch check disagrees. exact: the user chose this length. triplet: the user put it on a triplet, so its quarter is written in three. */
+export type Note = { id: number; on: number; off: number; p: number; low?: boolean; exact?: boolean; triplet?: boolean }
 
 export async function api(path: string, init?: RequestInit) {
   const response = await fetch(`/api/jobs${path}`, init)

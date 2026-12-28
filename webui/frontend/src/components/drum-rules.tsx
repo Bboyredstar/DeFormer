@@ -3,7 +3,7 @@ import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 
 import { Check } from "@/components/controls"
 import { Button } from "@/components/ui/button"
-import { slotOf } from "@/lib/drum-rules"
+import { QUARTER, stepper } from "@/lib/steps"
 import type { Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
 
@@ -16,7 +16,7 @@ export function DrumRules({ studio }: { studio: Studio }) {
   const [open, setOpen] = useState(false)
   const [listed, setListed] = useState(false)
   const place = (on: number) => {
-    const beat = Math.floor(slotOf({ on }, grid) / grid.unit)
+    const beat = Math.floor(stepper([], grid)({ on }) / (grid.unit === 2 ? QUARTER / 2 : QUARTER))
     const bar = Math.floor(beat / grid.perBar)
     return `${grid.label(bar)}.${beat - bar * grid.perBar + 1}`
   }

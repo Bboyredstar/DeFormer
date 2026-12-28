@@ -1,5 +1,6 @@
 import type { Note } from "@/lib/api"
 import type { Grid } from "@/lib/rhythm"
+import { stepper } from "./steps.ts"
 
 /** What the model heard. v: strength, 0-127. ring (hi-hats): how loud the sound stays until the next hi-hat, in dB below its attack. */
 export type RawHit = { id: number; on: number; p: number; v: number; ring?: number }
@@ -18,7 +19,16 @@ const CLEARLY_LOUDER = 10 // strength
 const RINGS = -11 // dB; measured: closed hi-hats usually fall below -18, open ones stay above -8
 
 export const isHat = (p: number) => p === CLOSED || p === PEDAL || p === OPEN
-export const slotOf = (note: { on: number }, grid: Grid) => Math.round(grid.beatAt(note.on) * grid.unit)
+
+/** Why this drum cannot join the drums already on a step, or null when it can. */
+export function conflict(p: number, others: number[], rules: DrumSettings["rules"]): "same" | Rule | null {
+  const has = (...any: number[]) => any.some((o) => others.includes(o))
+  if (has(p)) return "same"
+  if (rules.hat && ((p === CLOSED && has(OPEN, PEDAL)) || ((p === OPEN || p === PEDAL) && has(CLOSED)))) return "hat"
+  if (rules.pedal && ((p === OPEN && has(PEDAL)) || (p === PEDAL && has(OPEN)))) return "pedal"
+  if (rules.hands && HANDS.includes(p) && new Set(others.filter((o) => HANDS.includes(o))).size > 1) return "hands"
+  return null
+}
 
 /**
  * Hides hits that a drummer could not play. It never changes the notes: hits that the user added, changed or
@@ -40,12 +50,13 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
     else if (!fixed(winner)) hide(winner, rule)
   }
   const sorted = [...notes].sort((a, b) => a.on - b.on)
+  const stepOf = stepper(notes, grid)
 
   if (rules.repeat) {
     const last = new Map<number, Note>()
     for (const n of sorted) {
       const before = last.get(n.p)
-      if (before && (n.on - before.on < FASTEST || slotOf(n, grid) === slotOf(before, grid)))
+      if (before && (n.on - before.on < FASTEST || stepOf(n) === stepOf(before)))
         settle(...((strength(n) > strength(before) ? [before, n] : [n, before]) as [Note, Note]), "repeat")
       if (!hidden.has(n.id)) last.set(n.p, n)
     }
@@ -53,7 +64,7 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
 
   const steps = new Map<number, Note[]>()
   for (const n of sorted) {
-    const at = slotOf(n, grid)
+    const at = stepOf(n)
     steps.set(at, [...(steps.get(at) ?? []), n])
   }
   for (const step of steps.values()) {

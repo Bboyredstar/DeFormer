@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Spinner } from "@/components/ui/spinner"
-import { barSize, bottomStep, chooseClef, findKey, musicXml, pitchAtStep, quantize } from "@/lib/score"
+import { drumAtStep, drumStep } from "@/lib/drums"
+import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch } from "@/lib/score"
+import { headAt, nearestBar, stepAtY, stepHeight, tickAtX, xAtTick, yAtStep, type Bar, type Head } from "@/lib/staff"
 import { stemLabel } from "@/lib/stems"
+import { barTicks, snapTick, tickAt, tickTime, tripletsIn } from "@/lib/steps"
 import { useFrame, type Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
+import { cn } from "@/lib/utils"
 import { drawScreen } from "@/lib/verovio"
 
 /** Everything needed to print or export the notes of one stem. */
@@ -18,7 +22,29 @@ export function makeScore(studio: Studio, stem: string) {
   return { chords, clef, fifths, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths }) }
 }
 
-type Bar = { left: number; right: number; top: number; bottom: number; staffTop: number; staffBottom: number; stops: { at: number; x: number }[] }
+/** A place on the staff the user pointed at: position in ticks, pitch or drum, and the point in the window. */
+export type Spot = { at: number; p: number; x: number; y: number }
+export type Editor = {
+  snap: number
+  picked: number | null
+  onNote: (id: number, spot: Spot) => void
+  onEmpty: (spot: Spot) => void
+  onMove: (id: number, at: number, p: number) => void
+  /** Why the note cannot stand there, or null. */
+  reason: (id: number, at: number, p: number) => string | null
+}
+type Grab = {
+  head: Head
+  from: number // where the note starts, in ticks
+  p: number
+  startX: number
+  startY: number
+  x: number // the pointer now
+  y: number
+  far: number // how far the pointer has to go before the note moves
+  moved: boolean
+}
+type Ghost = { x: number; y: number; size: number; at: number; p: number; reason: string | null; ledgers: number[] }
 
 /** The highlight starts just above the bar number, clear of the title. */
 const bandTop = (b: Bar) => Math.max(b.top, b.staffTop - 44)
@@ -58,21 +84,29 @@ function measure(box: HTMLElement, marks: { id: string; at: number }[], first: n
   })
 }
 
+function findHeads(box: HTMLElement): Head[] {
+  const origin = box.getBoundingClientRect()
+  return [...box.querySelectorAll("g.note")].map((note) => {
+    const [, id, offset] = /^n(\d+)-(\d+)/.exec(note.id)!
+    const r = (note.querySelector(".notehead") ?? note).getBoundingClientRect()
+    return { id: Number(id), offset: Number(offset), x: r.left + r.width / 2 - origin.left, y: r.top + r.height / 2 - origin.top }
+  })
+}
+
 export function Sheet(props: {
   studio: Studio
   stem: string
   scale: number
-  picked?: number | null
-  onPick?: (id: number | null) => void
-  /** Set while adding notes: receives the sixteenth and the pitch under the pointer. */
-  onAdd?: (at: number, pitch: number) => void
-  showLow?: boolean
+  /** Set where the notes can be changed. */
+  editor?: Editor
   /** Shows the loop and lets the user choose it: drag with a mouse, or tap two bars while `selecting`. */
   onLoop?: (from: number, to: number) => void
   selecting?: boolean
   onAnchor?: (chosen: boolean) => void
 }) {
-  const { studio, stem, scale, picked, showLow, onLoop, selecting, onAnchor } = props
+  const { studio, stem, scale, editor, onLoop, selecting, onAnchor } = props
+  const picked = editor?.picked ?? null
+  const showLow = !!editor
   const { grid, player, loop } = studio
   const notes = studio.shown[stem]
   const { credit, name } = studio.job
@@ -82,11 +116,14 @@ export function Sheet(props: {
   const row = useRef(-1)
   const lit = useRef<{ ids: string; elements: Element[] }>({ ids: "", elements: [] })
   const [width, setWidth] = useState(0)
-  const [bars, setBars] = useState<Bar[]>([])
+  const [{ bars, heads }, setLaid] = useState<{ bars: Bar[]; heads: Head[] }>({ bars: [], heads: [] })
+  const handle = heads.find((h) => h.id === picked)
   const [failed, setFailed] = useState(false)
   const [draft, setDraft] = useState<{ from: number; to: number } | null>(null)
   const drag = useRef<{ fixed: number; x: number; y: number; moved: boolean } | null>(null)
   const dragged = useRef(false)
+  const grab = useRef<Grab | null>(null)
+  const [ghost, setGhost] = useState<Ghost | null>(null)
   const anchor = useRef<number | null>(null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const score = useMemo(() => makeScore(studio, stem), [notes, grid, stem, name, credit])
@@ -105,7 +142,7 @@ export function Sheet(props: {
         if (!current || !box.current) return
         box.current.innerHTML = svg
         lit.current = { ids: "", elements: [] }
-        setBars(measure(box.current, score.marks, grid.firstBar, barSize(grid)))
+        setLaid({ bars: measure(box.current, score.marks, grid.firstBar, barTicks(grid)), heads: findHeads(box.current) })
         setFailed(false)
       },
       () => current && setFailed(true)
@@ -127,34 +164,6 @@ export function Sheet(props: {
     return () => elements.forEach((e) => e.classList.remove("picked"))
   }, [bars, picked])
 
-  useFrame(() => {
-    if (!head.current || !bars.length) return
-    const at = grid.beatAt(player.time) * grid.unit
-    const size = barSize(grid)
-    const bar = bars[Math.min(bars.length - 1, Math.max(0, Math.floor(at / size) - grid.firstBar))]
-    let i = bar.stops.findLastIndex((s) => s.at <= at)
-    i = Math.min(Math.max(0, i), bar.stops.length - 2)
-    const [a, b] = [bar.stops[i], bar.stops[i + 1]]
-    const x = a.x + (b.x - a.x) * Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at)))
-    head.current.style.transform = `translate(${x}px, ${bar.top}px)`
-    head.current.style.height = `${bar.bottom - bar.top}px`
-    // Follow the music while it plays, and find it again whenever playback starts.
-    if (!player.playing) row.current = -1
-    else if (row.current !== bar.top) {
-      row.current = bar.top
-      head.current.scrollIntoView({ block: "nearest", inline: "nearest" })
-    }
-    const chord = player.playing ? score.chords.findLast((c) => c.at <= at + 0.05) : undefined
-    const now = chord && at < chord.at + chord.length ? chord.notes : []
-    const ids = now.map((n) => n.id).join()
-    if (ids !== lit.current.ids) {
-      lit.current.elements.forEach((e) => e.classList.remove("now"))
-      const elements = now.flatMap((n) => parts(n.id))
-      elements.forEach((e) => e.classList.add("now"))
-      lit.current = { ids, elements }
-    }
-  })
-
   useEffect(() => {
     if (!selecting) anchor.current = null
   }, [selecting])
@@ -163,13 +172,7 @@ export function Sheet(props: {
   const barUnder = (e: React.MouseEvent) => {
     const origin = box.current!.getBoundingClientRect()
     const [x, y] = [e.clientX - origin.left, e.clientY - origin.top]
-    const away = (v: number, a: number, b: number) => Math.max(0, a - v, v - b)
-    let best = { index: 0, distance: Infinity }
-    bars.forEach((b, index) => {
-      const distance = away(y, b.top, b.bottom) * 1000 + away(x, b.left, b.right)
-      if (distance < best.distance) best = { index, distance }
-    })
-    return grid.firstBar + best.index
+    return grid.firstBar + nearestBar(bars, x, y)
   }
   const range = (a: number, b: number) => ({ from: Math.min(a, b), to: Math.max(a, b) })
   const hold = (e: React.PointerEvent, fixed: number, moved = false) => {
@@ -197,6 +200,128 @@ export function Sheet(props: {
     setDraft(null)
   }
 
+  const bottom = bottomStep(score.clef)
+  const drums = stem === "drums"
+  const lineOf = (p: number) => (drums ? drumStep(p) : stepOfPitch(p, score.fifths)) - bottom
+  const pitchOn = (line: number) => (drums ? drumAtStep(bottom + line) : Math.min(108, Math.max(21, pitchAtStep(bottom + line, score.fifths))))
+  const triplets = () => tripletsIn(notes, grid)
+  const within = (at: number, bar: number) => Math.max((grid.firstBar + bar) * barTicks(grid), Math.min((grid.firstBar + bar + 1) * barTicks(grid) - Math.min(editor!.snap, 4), at))
+  /** The notehead under the pointer; a finger may miss by more than a mouse. */
+  const under = (e: React.MouseEvent) => {
+    const origin = box.current!.getBoundingClientRect()
+    const touch = (e.nativeEvent as PointerEvent).pointerType !== "mouse"
+    const step = stepHeight(bars[0])
+    return headAt(heads, e.clientX - origin.left, e.clientY - origin.top, touch ? { across: 16, up: 14 } : { across: step * 2, up: step * 1.4 })
+  }
+
+  /** Where the dragged note would land. */
+  const target = () => {
+    const { head, from, p, startX, startY, x, y } = grab.current!
+    const origin = box.current!.getBoundingClientRect()
+    // The note keeps its distance to the pointer. The start was stored relative to the drawing, which may have scrolled since.
+    const left = head.x + (x - origin.left) - startX
+    const top = head.y + (y - origin.top) - startY
+    const index = nearestBar(bars, left, top)
+    const bar = bars[index]
+    const home = nearestBar(bars, head.x, head.y)
+    const line = stepAtY(bar, top)
+    const keepPitch = line === lineOf(p)
+    const keepTime = index === home && Math.abs(left - head.x) < 6
+    const at = keepTime ? from : Math.max(grid.firstBar * barTicks(grid), within(snapTick(tickAtX(bar, left), editor!.snap, triplets()), index) - head.offset)
+    return { index, at, p: keepPitch ? p : pitchOn(line) }
+  }
+  const preview = () => {
+    const { head, from, p: before } = grab.current!
+    const { index, at, p } = target()
+    const bar = bars[index]
+    const line = lineOf(p)
+    const ledgers: number[] = []
+    for (let l = -2; l >= line; l -= 2) ledgers.push(yAtStep(bar, l))
+    for (let l = 10; l <= line; l += 2) ledgers.push(yAtStep(bar, l))
+    const changed = at !== from || p !== before
+    setGhost({ x: at === from ? head.x : xAtTick(bar, at + head.offset), y: yAtStep(bar, line), size: stepHeight(bar), at, p, ledgers, reason: changed ? editor!.reason(head.id, at, p) : null })
+  }
+  const take = (e: React.PointerEvent, head: Head | null | undefined) => {
+    const note = head && notes.find((n) => n.id === head.id)
+    const chord = note && score.chords.find((c) => c.notes.includes(note))
+    if (!chord) return
+    const origin = box.current!.getBoundingClientRect()
+    grab.current = { head, from: chord.at, p: note.p, startX: e.clientX - origin.left, startY: e.clientY - origin.top, x: e.clientX, y: e.clientY, far: e.pointerType === "mouse" ? 5 : 10, moved: false }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const carry = (e: React.PointerEvent) => {
+    const g = grab.current
+    if (!g) return
+    if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) < g.far) return
+    Object.assign(g, { moved: true, x: e.clientX, y: e.clientY })
+    preview()
+  }
+  const letGo = (commit: boolean) => {
+    const g = grab.current
+    if (g?.moved) {
+      dragged.current = true // the click that follows is not a tap
+      if (commit) {
+        const { at, p } = target()
+        if ((at !== g.from || p !== g.p) && !editor!.reason(g.head.id, at, p)) editor!.onMove(g.head.id, at, p)
+      }
+    }
+    grab.current = null
+    setGhost(null)
+  }
+  const settleClick = () => setTimeout(() => (dragged.current = false))
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !grab.current?.moved) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      letGo(false)
+    }
+    window.addEventListener("keydown", key, true)
+    return () => window.removeEventListener("keydown", key, true)
+  })
+  const holding = {
+    onPointerMove: carry,
+    onPointerUp: () => { letGo(true); settleClick() },
+    onPointerCancel: () => { letGo(false); settleClick() },
+  }
+
+  useFrame(() => {
+    if (!head.current || !bars.length) return
+    if (grab.current?.moved) {
+      // Near the top or bottom edge the page scrolls along with the dragged note.
+      const { y } = grab.current
+      const by = y < 110 ? (y - 110) / 6 : y > window.innerHeight - 90 ? (y - window.innerHeight + 90) / 6 : 0
+      if (by) {
+        window.scrollBy(0, Math.max(-14, Math.min(14, by)))
+        preview()
+      }
+    }
+    const at = tickAt(grid, player.time)
+    const size = barTicks(grid)
+    const bar = bars[Math.min(bars.length - 1, Math.max(0, Math.floor(at / size) - grid.firstBar))]
+    let i = bar.stops.findLastIndex((s) => s.at <= at)
+    i = Math.min(Math.max(0, i), bar.stops.length - 2)
+    const [a, b] = [bar.stops[i], bar.stops[i + 1]]
+    const x = a.x + (b.x - a.x) * Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at)))
+    head.current.style.transform = `translate(${x}px, ${bar.top}px)`
+    head.current.style.height = `${bar.bottom - bar.top}px`
+    // Follow the music while it plays, and find it again whenever playback starts.
+    if (!player.playing) row.current = -1
+    else if (row.current !== bar.top) {
+      row.current = bar.top
+      head.current.scrollIntoView({ block: "nearest", inline: "nearest" })
+    }
+    const chord = player.playing ? score.chords.findLast((c) => c.at <= at + 0.15) : undefined
+    const now = chord && at < chord.at + chord.length ? chord.notes : []
+    const ids = now.map((n) => n.id).join()
+    if (ids !== lit.current.ids) {
+      lit.current.elements.forEach((e) => e.classList.remove("now"))
+      const elements = now.flatMap((n) => parts(n.id))
+      elements.forEach((e) => e.classList.add("now"))
+      lit.current = { ids, elements }
+    }
+  })
+
   const click = (e: React.MouseEvent) => {
     if (dragged.current || !bars.length) return
     if (selecting && onLoop) {
@@ -219,30 +344,25 @@ export function Sheet(props: {
     const y = e.clientY - origin.top
     const near = bars.filter((b) => y >= b.top - 20 && y <= b.bottom + 20)
     const bar = near.find((b) => x >= b.left && x < b.right) ?? near.at(-1)
-    if (props.onAdd) {
+    if (editor) {
+      const found = under(e)
+      const note = found && notes.find((n) => n.id === found.id)
+      if (note) return editor.onNote(note.id, { at: 0, p: note.p, x: e.clientX, y: e.clientY })
       if (!bar) return
-      const i = Math.max(0, Math.min(bar.stops.length - 2, bar.stops.findLastIndex((s) => s.x <= x)))
-      const [a, b] = [bar.stops[i], bar.stops[i + 1]]
-      const at = a.at + Math.max(0, Math.min(0.999, (x - a.x) / (b.x - a.x))) * (b.at - a.at)
-      const gap = (bar.staffBottom - bar.staffTop) / 8
-      props.onAdd(at, pitchAtStep(bottomStep(score.clef) + Math.round((bar.staffBottom - y) / gap), score.fifths))
-      return
-    }
-    if (props.onPick) {
-      let best = { id: null as number | null, distance: 18 }
-      box.current!.querySelectorAll("g.note").forEach((note) => {
-        const r = (note.querySelector(".notehead") ?? note).getBoundingClientRect()
-        const distance = Math.hypot(r.left + r.width / 2 - e.clientX, r.top + r.height / 2 - e.clientY)
-        if (distance < best.distance) best = { id: Number(/^n(\d+)-/.exec(note.id)?.[1]), distance }
-      })
-      props.onPick(best.id)
+      const at = within(snapTick(tickAtX(bar, x), editor.snap, triplets()), bars.indexOf(bar))
+      editor.onEmpty({ at, p: pitchOn(stepAtY(bar, y)), x: e.clientX, y: e.clientY })
       return
     }
     if (!bar) return
     const i = Math.max(0, Math.min(bar.stops.length - 2, bar.stops.findLastIndex((s) => s.x <= x)))
-    player.seek(grid.timeAt(bar.stops[i].at / grid.unit))
+    player.seek(tickTime(grid, bar.stops[i].at))
   }
 
+  const placeName = (at: number) => {
+    const bar = Math.floor(at / barTicks(grid))
+    const beat = (at - bar * barTicks(grid)) / (grid.unit * 3)
+    return text.barBeat(grid.label(bar), Math.floor(beat) + 1)
+  }
   const section = draft ?? (onLoop && loop.on ? { from: loop.from, to: loop.to } : null)
   const marked = section ? bars.slice(Math.max(0, section.from - grid.firstBar), section.to - grid.firstBar + 1) : []
   return (
@@ -257,9 +377,27 @@ export function Sheet(props: {
         {marked.map((b, i) => (
           <div key={i} data-loop className="absolute bg-[#fff0b8]" style={{ left: b.left, width: b.right - b.left, top: bandTop(b), height: b.bottom - bandTop(b) }} />
         ))}
-        <div ref={box} className={props.onAdd ? "score relative cursor-crosshair" : "score relative"} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click}
-          onPointerDown={(e) => { if (onLoop && !selecting && bars.length && e.pointerType === "mouse" && e.button === 0) hold(e, barUnder(e)) }}
-          onPointerMove={pull} onPointerUp={release} onPointerCancel={drop} />
+        <div ref={box} className={cn("score relative", editor && "editable")} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click}
+          onPointerDown={(e) => { 
+            if (!bars.length || e.pointerType !== "mouse" || e.button !== 0) return
+            if (editor) take(e, under(e))
+            else if (onLoop && !selecting) hold(e, barUnder(e))
+          }}
+          {...(editor ? holding : { onPointerMove: pull, onPointerUp: release, onPointerCancel: drop })} />
+        {/* A finger scrolls the page everywhere except on the selected note. */}
+        {editor && handle && (
+          <div data-handle aria-hidden className="absolute z-10 size-11 -translate-1/2 cursor-grab touch-none select-none hidden any-pointer-coarse:block" style={{ left: handle.x, top: handle.y }}
+            onPointerDown={(e) => take(e, e.pointerType === "mouse" ? under(e) : handle)} onClick={click} {...holding} />
+        )}
+        {ghost && (
+          <div data-ghost className="pointer-events-none absolute z-20" style={{ left: ghost.x, top: ghost.y, color: ghost.reason ? "#c42a1c" : "#1f5fd0" }}>
+            {ghost.ledgers.map((y) => <i key={y} className="absolute h-px -translate-x-1/2 bg-current" style={{ top: y - ghost.y, width: ghost.size * 4.4 }} />)}
+            <i className="absolute -translate-1/2 -rotate-20 rounded-[50%] bg-current opacity-75" style={{ width: ghost.size * 2.7, height: ghost.size * 2 }} />
+            <span className="absolute bottom-4 left-3 rounded bg-current px-2 py-1 text-xs font-semibold whitespace-nowrap">
+              <span className="text-white">{ghost.reason ?? `${drums ? text.drums[ghost.p] : pitchName(ghost.p, score.fifths)}, ${placeName(ghost.at)}`}</span>
+            </span>
+          </div>
+        )}
         {onLoop && !selecting && marked.length > 0 &&
           [{ b: marked[0], x: marked[0].left, fixed: section!.to, edge: "from" }, { b: marked.at(-1)!, x: marked.at(-1)!.right, fixed: section!.from, edge: "to" }].map(({ b, x, fixed, edge }) => (
             <div key={edge} data-edge={edge} aria-hidden className="absolute z-10 flex w-6 -translate-x-1/2 cursor-ew-resize touch-none justify-center select-none" style={{ left: Math.min(Math.max(12, x), width - 12), top: b.staffTop - 8, height: b.staffBottom - b.staffTop + 28 }}

@@ -275,6 +275,7 @@ class Note(BaseModel):
     p: int = Field(ge=0, le=127)
     low: bool = False
     exact: bool = False
+    triplet: bool = False
 
 
 class Notes(BaseModel):

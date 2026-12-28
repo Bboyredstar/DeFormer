@@ -14,6 +14,14 @@ export const DRUMS: Drum[] = [
 ]
 export const drumOf = (midi: number) => DRUMS.find((d) => d.midi === midi) ?? DRUMS[1]
 
+/** Staff position of a drum, counted like pitchAtStep. */
+export const drumStep = (midi: number) => {
+  const { step, octave } = drumOf(midi)
+  return octave * 7 + "CDEFGAB".indexOf(step)
+}
+/** The drum written nearest to a staff position. */
+export const drumAtStep = (step: number) => DRUMS.reduce((best, d) => (Math.abs(drumStep(d.midi) - step) < Math.abs(drumStep(best.midi) - step) ? d : best)).midi
+
 const noises = new WeakMap<BaseAudioContext, AudioBuffer>()
 function noise(ctx: BaseAudioContext) {
   let buffer = noises.get(ctx)

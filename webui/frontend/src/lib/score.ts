@@ -1,26 +1,25 @@
 import type { Note } from "@/lib/api"
-import { drumOf, DRUMS } from "@/lib/drums"
 import type { Grid } from "@/lib/rhythm"
-import { text } from "@/lib/text"
+import { drumOf, DRUMS } from "./drums.ts"
+import { barTicks, QUARTER, quarterOf, settle, SIXTEENTH, THIRD, tickAt, tripletsIn } from "./steps.ts"
+import { text } from "./text.ts"
 
-/** One moment of the staff. Positions and lengths are sixteenth notes; 0 is the start of bar 1. */
+/** One moment of the staff. Positions and lengths are in ticks, see steps.ts. */
 export type Chord = { at: number; length: number; notes: Note[] }
 /** Where a drawn element stands, so the playhead can find it by id. */
 export type Mark = { id: string; at: number }
 export type Clef = { sign: "G" | "F" | "percussion"; line: number; octave: number }
 
-const slot = (grid: Grid, time: number) => Math.round(grid.beatAt(time) * grid.unit)
-export const slotTime = (grid: Grid, at: number) => grid.timeAt(at / grid.unit)
-export const noteLength = (grid: Grid, n: Note) => Math.max(1, slot(grid, n.off) - slot(grid, n.on))
-export const barSize = (grid: Grid) => grid.perBar * grid.unit
-
 /** Puts free-time notes on the grid: one voice, chords share a length, tiny gaps are closed. */
 export function quantize(notes: Note[], grid: Grid, drums = false): Chord[] {
-  const first = grid.firstBar * barSize(grid)
-  const end = (grid.lastBar + 1) * barSize(grid)
+  const first = grid.firstBar * barTicks(grid)
+  const end = (grid.lastBar + 1) * barTicks(grid)
+  const triplets = tripletsIn(notes, grid)
+  const step = (time: number) => settle(tickAt(grid, time), triplets)
+  const smallest = (at: number) => (triplets.has(quarterOf(at)) ? THIRD : SIXTEENTH)
   const slots = new Map<number, Note[]>()
   for (const n of notes) {
-    const at = Math.min(end - 1, Math.max(first, slot(grid, n.on)))
+    const at = Math.min(end - smallest(end - 1), Math.max(first, step(n.on)))
     const chord = slots.get(at) ?? []
     if (!chord.some((other) => other.p === n.p)) chord.push(n)
     slots.set(at, chord)
@@ -28,16 +27,16 @@ export function quantize(notes: Note[], grid: Grid, drums = false): Chord[] {
   const starts = [...slots.keys()].sort((a, b) => a - b)
   return starts.map((at, i) => {
     const chord = slots.get(at)!.sort((a, b) => a.p - b.p)
-    const lengths = chord.map((n) => noteLength(grid, n)).sort((a, b) => a - b)
+    const lengths = chord.map((n) => Math.max(smallest(at), step(n.off) - step(n.on))).sort((a, b) => a - b)
     const room = (starts[i + 1] ?? end) - at
     if (drums) {
       // Hits have no length of their own: write them up to the next hit, but never across a beat.
-      const group = grid.unit === 2 ? 6 : 4
+      const group = grid.unit === 2 ? 18 : QUARTER
       const most = Math.min(room, group - (((at % group) + group) % group))
-      return { at, notes: chord, length: most === 5 ? 4 : most }
+      return { at, notes: chord, length: most === 15 ? 12 : most }
     }
-    const wanted = lengths[lengths.length >> 1]
-    return { at, notes: chord, length: room < wanted || (room - wanted === 1 && !chord.some((n) => n.exact)) ? room : wanted }
+    const wanted = Math.max(smallest(at), settle(at + lengths[lengths.length >> 1], triplets) - at)
+    return { at, notes: chord, length: room < wanted || (room - wanted <= smallest(at) && !chord.some((n) => n.exact)) ? room : wanted }
   })
 }
 
@@ -69,7 +68,17 @@ const spell = (p: number, fifths: number) => {
 const keyAlter = (step: number, fifths: number) =>
   fifths > 0 ? ([3, 0, 4, 1, 5, 2, 6].indexOf(step) < fifths ? 1 : 0) : [6, 2, 5, 1, 4, 0, 3].indexOf(step) < -fifths ? -1 : 0
 
-/** Diatonic staff position (C-1 = 0) -> pitch in the key. */
+/** Pitch -> diatonic staff position, counted like pitchAtStep. */
+export const stepOfPitch = (p: number, fifths: number) => {
+  const { step, octave } = spell(p, fifths)
+  return octave * 7 + step
+}
+/** For example "B♭2". */
+export const pitchName = (p: number, fifths: number) => {
+  const { step, alter, octave } = spell(p, fifths)
+  return `${"CDEFGAB"[step]}${["♭", "", "♯"][alter + 1]}${octave}`
+}
+/** Diatonic staff position (C0 = 0) -> pitch in the key. */
 export const pitchAtStep = (step: number, fifths: number) =>
   12 * (Math.floor(step / 7) + 1) + NATURAL[((step % 7) + 7) % 7] + keyAlter(((step % 7) + 7) % 7, fifths)
 
@@ -86,19 +95,30 @@ export function chooseClef(stem: string, notes: Note[]): Clef {
 export const bottomStep = (clef: Clef) => (clef.sign !== "F" ? 4 * 7 + 2 : 2 * 7 + 4) + clef.octave * 7
 
 const TYPES: Record<number, [string, boolean]> = {
-  16: ["whole", false], 12: ["half", true], 8: ["half", false], 6: ["quarter", true], 4: ["quarter", false],
-  3: ["eighth", true], 2: ["eighth", false], 1: ["16th", false],
+  48: ["whole", false], 36: ["half", true], 24: ["half", false], 18: ["quarter", true], 12: ["quarter", false],
+  9: ["eighth", true], 6: ["eighth", false], 3: ["16th", false],
+  8: ["quarter", false], 4: ["eighth", false], // inside a triplet
 }
+const inTriplet = (length: number) => length === 4 || length === 8
 
 /** Splits a length into printable values without hiding the beats. */
-function values(at: number, length: number, bar: number, compound: boolean) {
+function values(at: number, length: number, bar: number, compound: boolean, triplet: (at: number) => boolean) {
   const out: number[] = []
-  const group = compound ? 6 : 4
+  const group = compound ? 18 : QUARTER
+  const end = at + length
   while (length > 0) {
     const inside = at % group
+    if (triplet(at) && (inside || length < QUARTER)) {
+      out.push(Math.min(length, QUARTER - inside))
+      at += out.at(-1)!
+      length = end - at
+      continue
+    }
+    // Stop before a triplet that this length only partly fills.
+    const free = triplet(end) && end % QUARTER ? length - (end % QUARTER) : length
     const limit = inside ? group - inside : bar - at
-    const allowed = compound ? [12, 6, 4, 3, 2, 1] : [16, 12, 8, 6, 4, 3, 2, 1]
-    const value = allowed.find((v) => v <= length && v <= limit && (inside % 2 === 0 || v <= 3) && !(v === 6 && !compound && inside))!
+    const allowed = compound ? [36, 18, 12, 9, 6, 3] : [48, 36, 24, 18, 12, 9, 6, 3]
+    const value = allowed.find((v) => v <= free && v <= limit && (inside % 6 === 0 || v <= 9) && !(v === 18 && !compound && inside))!
     out.push(value)
     at += value
     length -= value
@@ -113,9 +133,11 @@ type Printed = { at: number; length: number; chord: Chord | null; start: boolean
 export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number }) {
   const { clef, fifths } = info
   const drums = clef.sign === "percussion"
-  const size = barSize(grid)
+  const size = barTicks(grid)
   const compound = grid.meter === "6/8"
   const [beats, type] = grid.meter.split("/")
+  // A start or an end off the sixteenth grid can only be a third of a quarter.
+  const triplets = new Set(chords.flatMap((c) => [c.at, c.at + c.length]).filter((at) => at % SIXTEENTH).map(quarterOf))
   const marks: Mark[] = []
   const bars: string[] = []
   for (let bar = grid.firstBar; bar <= grid.lastBar; bar++) {
@@ -123,7 +145,7 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     const items: Printed[] = []
     let at = from
     const put = (to: number, chord: Chord | null) => {
-      for (const length of values(at - from, to - at, size, compound)) {
+      for (const length of values(at - from, to - at, size, compound, (inBar) => triplets.has(quarterOf(from + inBar)))) {
         const id = chord ? `n${chord.notes[0].id}-${at - chord.at}` : `r${at - from}-${bar + 1}`
         items.push({ at, length, chord, id, start: !!chord && at + length < chord.at + chord.length, stop: !!chord && at > chord.at })
         marks.push({ id, at })
@@ -140,18 +162,18 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     if (at < from + size) put(from + size, null)
 
     // Beams join eighths and sixteenths inside one beat.
-    const group = compound ? 6 : 4
+    const group = compound ? 18 : QUARTER
     const beams = items.map(() => ["", ""])
     for (let i = 0; i < items.length; ) {
       let j = i
       const key = Math.floor((items[i].at - from) / group)
-      while (j < items.length && items[j].chord && items[j].length < 4 && Math.floor((items[j].at - from) / group) === key) j++
+      while (j < items.length && items[j].chord && items[j].length < QUARTER && items[j].length !== 8 && Math.floor((items[j].at - from) / group) === key) j++
       if (j - i > 1) {
         for (let k = i; k < j; k++) {
           beams[k][0] = k === i ? "begin" : k === j - 1 ? "end" : "continue"
-          if (items[k].length > 1) continue
-          const before = k > i && items[k - 1].length === 1
-          const after = k < j - 1 && items[k + 1].length === 1
+          if (items[k].length > SIXTEENTH) continue
+          const before = k > i && items[k - 1].length === SIXTEENTH
+          const after = k < j - 1 && items[k + 1].length === SIXTEENTH
           beams[k][1] = before && after ? "continue" : after ? "begin" : before ? "end" : k > i ? "backward hook" : "forward hook"
         }
       }
@@ -161,11 +183,15 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     const seen = new Map<number, number>()
     const body = items.map((item, i) => {
       const [name, dot] = TYPES[item.length]
+      const third = inTriplet(item.length)
+      const change = third ? "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>" : ""
+      const tuplet = !third ? "" : item.at % QUARTER === 0 ? '<tuplet type="start" bracket="yes"/>' : (item.at + item.length) % QUARTER === 0 ? '<tuplet type="stop"/>' : ""
+      const signs = (extra: string) => (extra ? `<notations>${extra}</notations>` : "")
       const tail = `<duration>${item.length}</duration>`
       const shape = `<voice>1</voice><type>${name}</type>${dot ? "<dot/>" : ""}`
       if (!item.chord) {
         const whole = item.length === size
-        return `<note id="${item.id}"><rest${whole ? ' measure="yes"' : ""}/>${tail}${whole ? "<voice>1</voice>" : shape}</note>`
+        return `<note id="${item.id}"><rest${whole ? ' measure="yes"' : ""}/>${tail}${whole ? "<voice>1</voice>" : shape + change + signs(tuplet)}</note>`
       }
       return item.chord.notes
         .map((n, k) => {
@@ -173,8 +199,8 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
             const drum = drumOf(n.p)
             return (
               `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
-              `${tail}<instrument id="P1-I${drum.midi}"/>${shape}<stem>up</stem>${drum.head ? `<notehead>${drum.head}</notehead>` : ""}` +
-              `${k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")}</note>`
+              `${tail}<instrument id="P1-I${drum.midi}"/>${shape}${change}<stem>up</stem>${drum.head ? `<notehead>${drum.head}</notehead>` : ""}` +
+              `${k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("") + signs(tuplet)}</note>`
             )
           }
           const { step, alter, octave } = spell(n.p, fifths)
@@ -185,16 +211,16 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
           return (
             `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<pitch><step>${"CDEFGAB"[step]}</step>` +
             `${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>${tail}${tie("tie")}${shape}` +
-            `${sign ? `<accidental>${sign}</accidental>` : ""}` +
+            `${sign ? `<accidental>${sign}</accidental>` : ""}${change}` +
             (k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")) +
-            `${item.start || item.stop ? `<notations>${tie("tied")}</notations>` : ""}</note>`
+            `${signs(tie("tied") + (k ? "" : tuplet))}</note>`
           )
         })
         .join("")
     })
     const head =
       bar === grid.firstBar
-        ? `<attributes><divisions>4</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
+        ? `<attributes><divisions>${QUARTER}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
           `<clef><sign>${clef.sign}</sign><line>${clef.line}</line>${clef.octave ? `<clef-octave-change>${clef.octave}</clef-octave-change>` : ""}</clef></attributes>` +
           `<direction placement="above"><direction-type><metronome><beat-unit>${compound ? "eighth" : "quarter"}</beat-unit><per-minute>${Math.round(grid.bpm)}</per-minute></metronome></direction-type><sound tempo="${(grid.bpm * grid.unit) / 4}"/></direction>`
         : ""

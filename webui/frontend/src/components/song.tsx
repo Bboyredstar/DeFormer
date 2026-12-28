@@ -182,7 +182,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   const toggleLoop = () => setLoop({ ...loop, on: !loop.on })
   const toggleMetronome = () => studio.set({ metronome: !mix.metronome })
   useEffect(() => {
-    const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest("input:not([type=checkbox]),[role=dialog],[role=alertdialog],[role=listbox],[role=combobox]")
+    const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest("input:not([type=checkbox]),[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[role=combobox]")
     const down = (e: KeyboardEvent) => {
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.code === "Space") {

@@ -6,11 +6,11 @@ import { cn } from "@/lib/utils"
 
 export type Option = { value: string; label: string; disabled?: boolean }
 
-export function Choice(props: { label: string; value: string; options: Option[]; onChange: (value: string) => void; id?: string; className?: string }) {
+export function Choice(props: { label: string; value: string; options: Option[]; onChange: (value: string) => void; id?: string; className?: string; disabled?: boolean; placeholder?: string }) {
   return (
-    <Select value={props.value} onValueChange={props.onChange}>
+    <Select value={props.value} onValueChange={props.onChange} disabled={props.disabled}>
       <SelectTrigger id={props.id} aria-label={props.label} className={cn("min-h-9 bg-well", props.className)}>
-        <SelectValue />
+        <SelectValue placeholder={props.placeholder} />
       </SelectTrigger>
       <SelectContent>
         {props.options.map((o) => (
