@@ -140,13 +140,19 @@ def run_task(job, task):
     fresh = target.with_suffix(".new")
     source = folder / f"{stem or 'mix'}.flac"
     command = [NOTES_HOME / ".venv" / "bin" / "python", Path(__file__).parent / "notes_tool.py", kind, source, fresh, stem]
+    if stem:
+        command.append(job.get("sensitivity", {}).get(stem, "normal"))
     done = subprocess.run([str(part) for part in command], cwd=NOTES_HOME, capture_output=True, text=True, timeout=1800)
     if done.returncode:
         print(done.stderr[-2000:], flush=True)
         raise RuntimeError("detection failed")
-    if stem == "drums":     # what the model heard stays apart from the notes, which the user edits
-        shutil.copy(fresh, folder / "raw-drums.json")
-    fresh.replace(target)
+    with lock:
+        if stem and target.exists():    # never over notes the user may have edited: they look at the new ones first
+            fresh.replace(folder / f"take-{stem}.json")
+            return
+        if stem:                        # what the model heard stays apart from the notes, which the user edits
+            shutil.copy(fresh, folder / f"raw-{stem}.json")
+        fresh.replace(target)
 
 
 def request_task(job, task):
@@ -276,10 +282,38 @@ class Note(BaseModel):
     low: bool = False
     exact: bool = False
     triplet: bool = False
+    v: int | None = Field(None, ge=0, le=127)
+    ring: float | None = None
+    marks: list[Literal["flam", "drag", "ruff", "roll", "accent", "ghost", "staccato"]] = Field([], max_length=7)
+
+
+class Link(BaseModel):
+    """A slur, slide or similar between two notes, by their ids."""
+    kind: Literal["slur", "slide", "hammer", "pull", "tie"]
+    a: int
+    b: int
 
 
 class Notes(BaseModel):
+    """The notes of a stem as the user sees and edits them. rev: the version these changes were made to."""
     notes: list[Note] = Field(max_length=20000)
+    links: list[Link] = Field([], max_length=20000)
+    rev: int | None = None
+
+
+class StemRule(BaseModel):
+    """One of the user's own rules; the browser applies them (frontend/src/lib/stem-rules.ts)."""
+    id: int
+    kind: Literal["voice", "apart", "gap", "range", "key", "single", "chord", "shortest", "snap"]
+    on: bool = True
+    bars: tuple[int, int] | None = None
+    a: int | None = None
+    b: int | None = None
+    how: str | None = Field(None, max_length=20)
+
+
+class StemRules(BaseModel):
+    rules: list[StemRule] = Field(max_length=100)
 
 
 @app.get("/api/jobs/{job_id}/rhythm")
@@ -296,17 +330,53 @@ def put_rhythm(job_id: str, settings: RhythmSettings):
     return {}
 
 
+def notes_doc(folder, name):
+    """Notes with their version number. made: what the last run produced before the user's edits; None if that is the raw list."""
+    doc = read_json(folder / f"notes-{name}.json")
+    return doc and {"links": [], "rev": 0, "made": None, **doc}
+
+
 @app.get("/api/jobs/{job_id}/notes")
 def get_notes(job_id: str):
     find(job_id)
-    paths = sorted((JOBS_DIR / job_id).glob("notes-*.json"))
-    return {p.stem.removeprefix("notes-"): read_json(p)["notes"] for p in paths}
+    folder, out = JOBS_DIR / job_id, {}
+    for path in sorted(folder.glob("notes-*.json")):
+        name = path.stem.removeprefix("notes-")
+        rules = read_json(folder / f"rules-{name}.json")
+        out[name] = {**notes_doc(folder, name), "raw": read_json(folder / f"raw-{name}.json"),
+                     "take": read_json(folder / f"take-{name}.json"), "rules": rules["rules"] if rules else []}
+    return out
+
+
+def current(folder, name, rev):
+    """The stored notes, unless they changed since the browser read them."""
+    doc = notes_doc(folder, name)
+    if doc is None:
+        raise HTTPException(404, "This stem has no notes")
+    if doc["rev"] != rev:
+        raise HTTPException(409, "These notes were changed in another window. Reload the page")
+    return doc
+
+
+def slim(model):
+    return model.model_dump(exclude_defaults=True)
 
 
 @app.put("/api/jobs/{job_id}/notes/{name}")
 def put_notes(job_id: str, name: str, notes: Notes):
     stem_of(find(job_id), name)
-    write_json(JOBS_DIR / job_id / f"notes-{name}.json", notes.model_dump())
+    folder = JOBS_DIR / job_id
+    with lock:
+        doc = current(folder, name, notes.rev)
+        doc.update(notes=[slim(n) for n in notes.notes], links=[slim(x) for x in notes.links], rev=doc["rev"] + 1)
+        write_json(folder / f"notes-{name}.json", doc)
+    return {"rev": doc["rev"]}
+
+
+@app.put("/api/jobs/{job_id}/rules/{name}")
+def put_rules(job_id: str, name: str, rules: StemRules):
+    stem_of(find(job_id), name)
+    write_json(JOBS_DIR / job_id / f"rules-{name}.json", rules.model_dump())
     return {}
 
 
@@ -316,12 +386,105 @@ class DrumSettings(BaseModel):
     keep: list[int] = Field([], max_length=20000)
 
 
+class Raw(BaseModel):
+    notes: list[dict] = Field(max_length=20000)
+    sensitivity: Literal["less", "normal", "more"] | None = None      # None: parts of two runs
+
+
+class Regenerated(Notes):
+    """New notes for a stem, made by the browser from what the model heard, the rules and the user's edits."""
+    made: list[Note] = Field(max_length=20000)
+    reason: Literal["rules", "listen"]
+    raw: Raw | None = None              # set when a new run of the model was used
+    keep: list[int] | None = Field(None, max_length=20000)       # drums: ids of the hits the user brought back
+
+
+def stored(name):
+    """The files that together are one version of a stem's notes."""
+    return {"notes": f"notes-{name}.json", "raw": f"raw-{name}.json", "rules": f"rules-{name}.json",
+            **({"drums": "drum-settings.json"} if name == "drums" else {})}
+
+
+def versions_of(folder, name):
+    found = [(int(p.stem.rpartition("-")[2]), p) for p in (folder / "versions").glob(f"{name}-*.json")]
+    return sorted(found, reverse=True)
+
+
+def keep_version(folder, name, reason):
+    (folder / "versions").mkdir(exist_ok=True)
+    number = max([n for n, _ in versions_of(folder, name)], default=0) + 1
+    files = {key: read_json(folder / file) for key, file in stored(name).items()}
+    write_json(folder / "versions" / f"{name}-{number}.json", {"time": time.time(), "reason": reason, "files": files})
+
+
+@app.post("/api/jobs/{job_id}/regenerate/{name}")
+def regenerate(job_id: str, name: str, new: Regenerated):
+    """Replaces the notes after the user agreed to a preview. The notes until now stay in the list of versions."""
+    stem_of(find(job_id), name)
+    folder = JOBS_DIR / job_id
+    with lock:
+        doc = current(folder, name, new.rev)
+        keep_version(folder, name, new.reason)
+        if new.raw:
+            write_json(folder / f"raw-{name}.json", new.raw.model_dump())
+        if name == "drums" and new.keep is not None:
+            settings = read_json(folder / "drum-settings.json") or {"rules": {}}
+            write_json(folder / "drum-settings.json", {**settings, "keep": new.keep})
+        write_json(folder / f"notes-{name}.json", {
+            "notes": [slim(n) for n in new.notes], "links": [slim(x) for x in new.links], "rev": doc["rev"] + 1,
+            "made": [slim(n) for n in new.made]})
+        if new.raw:
+            (folder / f"take-{name}.json").unlink(missing_ok=True)
+    return {}
+
+
+@app.delete("/api/jobs/{job_id}/take/{name}")
+def discard(job_id: str, name: str):
+    stem_of(find(job_id), name)
+    (JOBS_DIR / job_id / f"take-{name}.json").unlink(missing_ok=True)
+    return {}
+
+
+@app.get("/api/jobs/{job_id}/versions/{name}")
+def list_versions(job_id: str, name: str):
+    stem_of(find(job_id), name)
+    out = []
+    for number, path in versions_of(JOBS_DIR / job_id, name):
+        version = read_json(path)
+        out.append({"number": number, "time": version["time"], "reason": version["reason"], "count": len(version["files"]["notes"]["notes"])})
+    return out
+
+
+class Restore(BaseModel):
+    rev: int
+
+
+@app.post("/api/jobs/{job_id}/versions/{name}/{number}")
+def restore(job_id: str, name: str, number: int, body: Restore):
+    """Brings a version back. The notes until now become a version too, so this can be undone."""
+    stem_of(find(job_id), name)
+    folder = JOBS_DIR / job_id
+    with lock:
+        doc = current(folder, name, body.rev)
+        version = read_json(folder / "versions" / f"{name}-{number}.json")
+        if version is None:
+            raise HTTPException(404, "Version not found")
+        keep_version(folder, name, "restore")
+        files = version["files"]
+        files["notes"]["rev"] = doc["rev"] + 1
+        for key, file in stored(name).items():
+            if files.get(key) is None:
+                (folder / file).unlink(missing_ok=True)
+            else:
+                write_json(folder / file, files[key])
+    return {}
+
+
 @app.get("/api/jobs/{job_id}/drums")
 def get_drums(job_id: str):
     find(job_id)
     folder = JOBS_DIR / job_id
-    raw = read_json(folder / "raw-drums.json")
-    return {"raw": raw and raw["notes"], "settings": read_json(folder / "drum-settings.json")}
+    return {"settings": read_json(folder / "drum-settings.json")}
 
 
 @app.put("/api/jobs/{job_id}/drums")
@@ -332,8 +495,10 @@ def put_drums(job_id: str, settings: DrumSettings):
 
 
 @app.post("/api/jobs/{job_id}/detect/{task}")
-def detect(job_id: str, task: str):
-    """Start "rhythm" or "notes:<stem>" in the background; its state is in the job's "tasks"."""
+def detect(job_id: str, task: str, sensitivity: Literal["less", "normal", "more"] = "normal"):
+    """Start "rhythm" or "notes:<stem>" in the background; its state is in the job's "tasks".
+
+    A stem that already has notes gets a "take" next to them, which the user can look at and apply."""
     job = find(job_id)
     if job["status"] != "done":
         raise HTTPException(409, "Split the song into stems first")
@@ -344,6 +509,8 @@ def detect(job_id: str, task: str):
         raise HTTPException(404)
     if not NOTES_HOME.exists():
         raise HTTPException(503, "Note detection is not installed on this computer")
+    if stem and job.get("tasks", {}).get(task) not in ACTIVE:
+        job.setdefault("sensitivity", {})[stem] = sensitivity
     request_task(job, task)
     return job["tasks"]
 

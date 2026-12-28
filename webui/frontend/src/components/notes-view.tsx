@@ -3,9 +3,10 @@ import { RepeatIcon } from "lucide-react"
 
 import { Choice, Switch, Tools } from "@/components/controls"
 import { DrumMenu } from "@/components/drum-menu"
-import { DrumRules } from "@/components/drum-rules"
+import { NewNotes } from "@/components/new-notes"
 import { makeScore, Sheet, type Editor } from "@/components/sheet"
 import { SimilarBars } from "@/components/similar-bars"
+import { StemRules } from "@/components/stem-rules"
 import { Button } from "@/components/ui/button"
 import { Dialog } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
@@ -83,6 +84,8 @@ export function NotesView({ studio }: { studio: Studio }) {
     return text.snaps[saved] && !(saved === THIRD && grid.unit === 2) ? saved : SIXTEENTH
   })
   const [menu, setMenu] = useState<Menu | null>(null)
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [preview, setPreview] = useState<"rules" | "take" | null>(null)
   const drums = stem === "drums"
   const shown = studio.shown[stem] as Note[] | undefined
   const note = shown?.find((n) => n.id === picked)
@@ -137,7 +140,7 @@ export function NotesView({ studio }: { studio: Studio }) {
   /** One undo step. Hits that rules had hidden around a changed note do not come back in its place. */
   const commit = (changes: Change[], sound = true) => {
     const gone = new Set<number>()
-    let id = Math.max(-1, ...notes!.map((n) => n.id)) + 1
+    let id = studio.nextId(stem)
     const added = changes.flatMap(({ next, old }) => {
       if (old) [old, ...around(old, old).hidden, ...around(old, old).twins].forEach((n) => gone.add(n.id))
       if (!next) return []
@@ -262,6 +265,7 @@ export function NotesView({ studio }: { studio: Studio }) {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (preview) return
       const target = e.target as HTMLElement
       if (target.closest("input,[role=dialog],[role=menu],[role=slider],[role=listbox],[role=combobox]")) return
       if (e.code === "KeyZ" && (e.metaKey || e.ctrlKey)) undo()
@@ -289,6 +293,7 @@ export function NotesView({ studio }: { studio: Studio }) {
         <Generate studio={studio} />
       </>
     )
+  if (preview) return <NewNotes studio={studio} stem={stem} source={preview} onClose={() => { setPreview(null); setPicked(null) }} />
   const sources: [Source, string][] = [["recording", text.recording], ["notes", text.notesOnly], ["both", text.both]]
   const low = notes.filter((n) => n.low).length
   const lasts = chord ? chord.length : length
@@ -345,13 +350,13 @@ export function NotesView({ studio }: { studio: Studio }) {
         <SimilarBars
           studio={studio} score={score} list={similar}
           onKeep={(x, keep) => {
-            studio.editNotes(stem, merge(notes, shown!, x, keep, grid, drums))
+            studio.editNotes(stem, merge(notes, shown!, x, keep, grid, drums, studio.nextId(stem)))
             setPicked(null)
           }}
           onLeave={(x) => setCompact({ ...compact, left: [...compact.left, `${x.from}.${x.bars}`] })}
         />
       )}
-      {drums && <DrumRules studio={studio} />}
+      <StemRules studio={studio} stem={stem} open={rulesOpen} onOpen={setRulesOpen} onPreview={setPreview} />
       <Sheet studio={studio} stem={stem} scale={45} compact={compact.on} editor={editor} />
       <Dialog open={!!asking} onOpenChange={() => setAsking(null)} title={text.repeatTitle} description={asking ? text.repeatHint(asking.run.times, barsOf(asking.run, 0, asking.run.times)) : undefined}>
         {asking && (

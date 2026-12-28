@@ -88,6 +88,10 @@
 .score g.low, .score g.low * { color: #c42a1c; fill: #c42a1c; }
 .score g.now, .score g.now * { color: #b87a00; fill: #b87a00; }
 .score g.picked, .score g.picked * { color: #1f5fd0; fill: #1f5fd0; }
+.score g.added, .score g.added * { color: #12803a; fill: #12803a; }
+.score g.changed, .score g.changed * { color: #1f5fd0; fill: #1f5fd0; }
+.score g.removed, .score g.removed * { color: #c42a1c; fill: #c42a1c; }
+.score g.removed { opacity: .5; }
 .score g.picked .notehead { stroke: #1f5fd0; stroke-width: 40; }
 
 #print { display: none; }

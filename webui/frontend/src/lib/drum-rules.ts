@@ -2,8 +2,8 @@ import type { Note } from "@/lib/api"
 import type { Grid } from "@/lib/rhythm"
 import { stepper } from "./steps.ts"
 
-/** What the model heard. v: strength, 0-127. ring (hi-hats): how loud the sound stays until the next hi-hat, in dB below its attack. */
-export type RawHit = { id: number; on: number; p: number; v: number; ring?: number }
+/** What the model heard; see Note for v and ring. */
+export type RawHit = Pick<Note, "id" | "on" | "p" | "v" | "ring">
 export const RULES = ["repeat", "hat", "pedal", "hands"] as const
 export type Rule = (typeof RULES)[number]
 /** keep: hits the user brought back; no rule hides them again. */

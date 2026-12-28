@@ -5,7 +5,7 @@ import { quantize } from "./score.ts"
 import { barTicks, stepper, tickAt, tickTime } from "./steps.ts"
 
 /** Makes two similar phrases equal: every pass of the other one gets a copy of the notes of the kept one. */
-export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "first" | "second", grid: Grid, drums: boolean): Note[] {
+export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "first" | "second", grid: Grid, drums: boolean, firstId = 0): Note[] {
   const { from, bars, before, after } = similar
   const size = barTicks(grid)
   const second = from + before * bars
@@ -21,7 +21,7 @@ export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "fir
   }
   const chords = quantize(shown, grid, drums)
   const kept = chords.filter((c) => c.at >= source * size && c.at < source * size + span)
-  let id = Math.max(-1, ...notes.map((n) => n.id)) + 1
+  let id = Math.max(firstId, ...notes.map((n) => n.id + 1))
   const copies = targets.flatMap((bar) => {
     const shift = (bar - source) * size
     return kept.flatMap((c) =>

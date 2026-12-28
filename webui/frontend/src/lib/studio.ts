@@ -1,9 +1,11 @@
 import { useEffect, useRef } from "react"
 
-import type { Job, Note, SongData } from "@/lib/api"
-import type { DrumSettings, Hidden, RawHit } from "@/lib/drum-rules"
+import type { Job, Note, Sensitivity, SongData, StemDoc } from "@/lib/api"
+import type { DrumSettings, Hidden } from "@/lib/drum-rules"
 import type { Player, Settings } from "@/lib/player"
+import type { Plan } from "@/lib/regenerate"
 import type { Grid, RhythmSettings } from "@/lib/rhythm"
+import type { StemRule } from "@/lib/stem-rules"
 
 export type Tab = "stems" | "notes" | "practice"
 /** Bars from..to, both included. */
@@ -31,13 +33,21 @@ export type Studio = {
   /** All stored notes, and the ones to draw, play and export: drum rules hide some hits. */
   notes: Record<string, Note[]>
   shown: Record<string, Note[]>
-  drums: { raw: RawHit[] | null; settings: DrumSettings; hidden: Hidden[] }
+  /** What belongs to the notes of a stem: what the model heard, the user's rules, a new run that waits. Its notes may be older than `notes`. */
+  docs: Record<string, StemDoc>
+  setRules: (stem: string, next: StemRule[]) => void
+  regenerate: (stem: string, plan: Plan, reason: "rules" | "listen") => Promise<void>
+  restore: (stem: string, version: number) => Promise<void>
+  discardTake: (stem: string) => Promise<void>
+  /** An id that no note of the stem has or had. */
+  nextId: (stem: string) => number
+  drums: { settings: DrumSettings; hidden: Hidden[] }
   setDrums: (next: DrumSettings) => void
   editNotes: (stem: string, next: Note[]) => void
   undo: (stem: string) => void
   canUndo: (stem: string) => boolean
   saving: boolean
-  detect: (task: string) => Promise<void>
+  detect: (task: string, sensitivity?: Sensitivity) => Promise<void>
 }
 
 /** Calls back on every animation frame with the newest closure. */

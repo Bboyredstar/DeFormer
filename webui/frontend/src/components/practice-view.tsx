@@ -4,41 +4,11 @@ import { XIcon } from "lucide-react"
 import { Switch, Tools } from "@/components/controls"
 import { Generate, StemChoice } from "@/components/notes-view"
 import { Sheet } from "@/components/sheet"
+import { BarField } from "@/components/bar-range"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Slider } from "@/components/ui/slider"
 import type { Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
-
-/** A bar number that can be typed; it applies on Enter, on leaving the field and with the arrow keys. */
-function BarField({ label, bar, studio, onChange }: { label: string; bar: number; studio: Studio; onChange: (bar: number) => void }) {
-  const { grid } = studio
-  const [typed, setTyped] = useState<string | null>(null)
-  const apply = (value: string) => {
-    const number = Number(value)
-    if (value.trim() && Number.isInteger(number)) onChange(Math.min(grid.lastBar, Math.max(grid.firstBar, number - grid.label(0))))
-    setTyped(null)
-  }
-  return (
-    <Input
-      aria-label={label}
-      inputMode="numeric"
-      className="h-9 w-14 bg-well text-center"
-      value={typed ?? String(grid.label(bar))}
-      onChange={(e) => setTyped(e.target.value)}
-      onFocus={(e) => e.target.select()}
-      onBlur={() => typed !== null && apply(typed)}
-      onKeyDown={(e) => {
-        const by = { ArrowUp: 1, ArrowDown: -1 }[e.key]
-        if (e.key === "Enter") apply(e.currentTarget.value)
-        else if (by) {
-          e.preventDefault()
-          apply(String(grid.label(bar) + by))
-        }
-      }}
-    />
-  )
-}
 
 export function PracticeView({ studio }: { studio: Studio }) {
   const { song, grid, settings, set, stem: index, loop, setLoop } = studio

@@ -101,6 +101,8 @@ export function Sheet(props: {
   scale: number
   /** Prints exact repeats once. */
   compact?: boolean
+  /** Colours notes by their id: added, changed or removed. */
+  tint?: Map<number, string>
   /** Set where the notes can be changed. */
   editor?: Editor
   /** Shows the loop and lets the user choose it: drag with a mouse, or tap two bars while `selecting`. */
@@ -108,7 +110,7 @@ export function Sheet(props: {
   selecting?: boolean
   onAnchor?: (chosen: boolean) => void
 }) {
-  const { studio, stem, scale, compact = false, editor, onLoop, selecting, onAnchor } = props
+  const { studio, stem, scale, compact = false, tint, editor, onLoop, selecting, onAnchor } = props
   const picked = editor?.picked ?? null
   const showLow = !!editor
   const { grid, player, loop } = studio
@@ -161,6 +163,9 @@ export function Sheet(props: {
     if (!showLow) return
     for (const n of notes) if (n.low) parts(n.id).forEach((e) => e.classList.add("low"))
   }, [bars, notes, showLow])
+  useEffect(() => {
+    tint?.forEach((kind, id) => parts(id).forEach((e) => e.classList.add(kind)))
+  }, [bars, tint])
   useEffect(() => {
     if (picked == null) return
     const elements = parts(picked)

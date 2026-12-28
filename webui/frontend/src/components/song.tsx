@@ -11,7 +11,7 @@ import { Tracks } from "@/components/tracks"
 import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
-import { getJson, post, putJson, type DrumData, type Job, type Note, type RhythmData, type SongData } from "@/lib/api"
+import { api, getJson, post, postJson, putJson, type DrumData, type Job, type Note, type RhythmData, type SongData, type StemDoc } from "@/lib/api"
 import { ALL_RULES, applyRules, type DrumSettings, type Hidden } from "@/lib/drum-rules"
 import { clock } from "@/lib/format"
 import { silenced, withoutPart } from "@/lib/mix"
@@ -22,7 +22,8 @@ import { useFrame, type LoopBars, type Studio, type Tab } from "@/lib/studio"
 import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
 
-type Loaded = { song: SongData; rhythm: RhythmData; notes: Record<string, Note[]>; drums: DrumData }
+type Docs = Record<string, StemDoc>
+type Loaded = { song: SongData; rhythm: RhythmData; docs: Docs; drums: DrumData }
 type Props = { job: Job; tab: Tab; onTab: (tab: Tab) => void; exporting: boolean; onExporting: (open: boolean) => void; onChanged: () => void }
 
 export function Song(props: Props) {
@@ -30,8 +31,8 @@ export function Song(props: Props) {
   const [data, setData] = useState<Loaded>()
   useEffect(() => {
     let current = true
-    Promise.all([getJson<SongData>(`/${id}`), getJson<RhythmData>(`/${id}/rhythm`), getJson<Record<string, Note[]>>(`/${id}/notes`), getJson<DrumData>(`/${id}/drums`)]).then(
-      ([song, rhythm, notes, drums]) => current && setData({ song, rhythm, notes, drums }),
+    Promise.all([getJson<SongData>(`/${id}`), getJson<RhythmData>(`/${id}/rhythm`), getJson<Docs>(`/${id}/notes`), getJson<DrumData>(`/${id}/drums`)]).then(
+      ([song, rhythm, docs, drums]) => current && setData({ song, rhythm, docs, drums }),
       report(text.openFailed)
     )
     return () => {
@@ -41,6 +42,8 @@ export function Song(props: Props) {
   return data ? <Desk {...props} {...data} /> : <Spinner className="mx-auto my-[20vh] size-6" />
 }
 
+const notesOf = (docs: Docs): Record<string, Note[]> => Object.fromEntries(Object.entries(docs).map(([name, doc]) => [name, doc.notes]))
+const complete = (saved: DrumSettings | null): DrumSettings => (saved ? { ...saved, rules: { ...ALL_RULES.rules, ...saved.rules } } : ALL_RULES)
 const loopKey = (id: string) => `stemroom.loop.${id}`
 /** The section chosen last time, or the first four bars, switched off. */
 function savedLoop(id: string, grid: Grid): LoopBars {
@@ -83,12 +86,14 @@ function Lcd({ studio }: { studio: Studio }) {
   )
 }
 
-function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm: saved, notes: savedNotes, drums: savedDrums }: Props & Loaded) {
+function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm: saved, docs: savedDocs, drums: savedDrums }: Props & Loaded) {
   const [detected, setDetected] = useState(saved.detected)
   const [rhythm, setRhythmState] = useState<RhythmSettings>(saved.settings ?? AS_DETECTED)
-  const [notes, setNotes] = useState(savedNotes)
-  const [raw, setRaw] = useState(savedDrums.raw)
-  const [drumSettings, setDrumSettings] = useState<DrumSettings>(savedDrums.settings ?? ALL_RULES)
+  const [notes, setNotes] = useState(() => notesOf(savedDocs))
+  const [docs, setDocs] = useState(savedDocs)
+  /** The stored version of each stem's notes. The server refuses changes made to an older one. */
+  const revs = useRef<Record<string, number>>(Object.fromEntries(Object.entries(savedDocs).map(([name, doc]) => [name, doc.rev])))
+  const [drumSettings, setDrumSettings] = useState<DrumSettings>(() => complete(savedDrums.settings))
   const [history, setHistory] = useState<Record<string, Note[][]>>({})
   const [unsaved, setUnsaved] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -96,16 +101,17 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   const [zoom, setZoom] = useState(1)
   const [stem, setStem] = useState(() => {
     const usable = song.stems.flatMap((s, i) => (canNotate(s, song.stems) ? [i] : [])).sort((a, b) => Number(song.stems[a].name === "drums") - Number(song.stems[b].name === "drums"))
-    return usable.find((i) => savedNotes[song.stems[i].name]) ?? usable[0] ?? 0
+    return usable.find((i) => savedDocs[song.stems[i].name]) ?? usable[0] ?? 0
   })
   const grid = useMemo(() => new Grid(detected, rhythm, song.duration), [detected, rhythm, song.duration])
   const [loop, setLoop] = useState(() => savedLoop(job.id, grid))
   useEffect(() => localStorage.setItem(loopKey(job.id), JSON.stringify(loop)), [job.id, loop])
+  const heard = docs.drums?.made ?? docs.drums?.raw?.notes ?? null
   const { shown, hidden } = useMemo<{ shown: Record<string, Note[]>; hidden: Hidden[] }>(() => {
     if (!notes.drums) return { shown: notes, hidden: [] }
-    const { kept, hidden } = applyRules(notes.drums, raw, drumSettings, grid)
+    const { kept, hidden } = applyRules(notes.drums, heard, drumSettings, grid)
     return { shown: { ...notes, drums: kept }, hidden }
-  }, [notes, raw, drumSettings, grid])
+  }, [notes, heard, drumSettings, grid])
   const [mix, setMix] = useState(() => ({
     channels: song.stems.map((): Settings["channels"][number] => ({ volume: 1, pan: 0, muted: false, solo: false, source: "recording" })),
     metronome: false,
@@ -140,23 +146,53 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   useEffect(() => {
     if (!finished) return
     getJson<RhythmData>(`/${job.id}/rhythm`).then((r) => setDetected((old) => old ?? r.detected), () => {})
-    getJson<Record<string, Note[]>>(`/${job.id}/notes`).then((all) => setNotes((old) => ({ ...all, ...old })), () => {})
-    getJson<DrumData>(`/${job.id}/drums`).then((d) => setRaw((old) => old ?? d.raw), () => {})
+    getJson<Docs>(`/${job.id}/notes`).then((all) => {
+      for (const [name, doc] of Object.entries(all)) revs.current[name] ??= doc.rev
+      setNotes((old) => ({ ...notesOf(all), ...old }))
+      setDocs((old) => Object.fromEntries(Object.entries(all).map(([name, doc]) => [name, old[name] ? { ...old[name], take: doc.take } : doc])))
+    }, () => {})
   }, [finished, job.id])
 
   const queue = useRef<Promise<unknown>>(Promise.resolve())
-  const store = (path: string, body: unknown) => {
+  /** Changes reach the server one after another. */
+  const send = (work: () => Promise<unknown>, failed: string) => {
     setUnsaved((n) => n + 1)
-    queue.current = queue.current.then(() => putJson(`/${job.id}/${path}`, body)).catch(report(text.saveFailed)).finally(() => setUnsaved((n) => n - 1))
+    const sent = queue.current.then(work).then(() => {}, report(failed)).finally(() => setUnsaved((n) => n - 1))
+    queue.current = sent
+    return sent
   }
+  const store = (path: string, body: unknown) => void send(() => putJson(`/${job.id}/${path}`, body), text.saveFailed)
   const put = (name: string, next: Note[]) => {
     setNotes((old) => ({ ...old, [name]: next }))
-    store(`notes/${name}`, { notes: next })
+    void send(async () => {
+      const saved = await putJson(`/${job.id}/notes/${name}`, { notes: next, links: docs[name].links, rev: revs.current[name] })
+      revs.current[name] = (await saved.json()).rev
+    }, text.saveFailed)
   }
+  /** Replaces a stem's notes on the server and shows the result. Undo starts anew; the versions lead back. */
+  const replace = (name: string, path: string, body: () => object) =>
+    send(async () => {
+      await postJson(`/${job.id}/${path}`, { ...body(), rev: revs.current[name] })
+      const [all, drums] = await Promise.all([getJson<Docs>(`/${job.id}/notes`), getJson<DrumData>(`/${job.id}/drums`)])
+      revs.current[name] = all[name].rev
+      setDocs((old) => ({ ...old, [name]: all[name] }))
+      setNotes((old) => ({ ...old, [name]: all[name].notes }))
+      setHistory((old) => ({ ...old, [name]: [] }))
+      if (name === "drums") setDrumSettings(complete(drums.settings))
+    }, text.replaceFailed)
 
   const studio: Studio = {
     job, song, grid, rhythm, settings, mutePart, setMutePart, loop, setLoop, player, playing, stem, setStem, notes, shown,
-    drums: { raw, settings: drumSettings, hidden },
+    docs,
+    setRules: (name, rules) => {
+      setDocs((old) => ({ ...old, [name]: { ...old[name], rules } }))
+      store(`rules/${name}`, { rules })
+    },
+    regenerate: (name, { notes, links, made, raw, keep }, reason) => replace(name, `regenerate/${name}`, () => ({ notes, links, made, raw, keep: name === "drums" ? keep : null, reason })),
+    restore: (name, version) => replace(name, `versions/${name}/${version}`, () => ({})),
+    discardTake: (name) => send(() => api(`/${job.id}/take/${name}`, { method: "DELETE" }).then(() => setDocs((old) => ({ ...old, [name]: { ...old[name], take: null } }))), text.saveFailed),
+    nextId: (name) => [notes[name], docs[name]?.raw?.notes, docs[name]?.made].flatMap((list) => list ?? []).reduce((max, n) => Math.max(max, n.id), -1) + 1,
+    drums: { settings: drumSettings, hidden },
     setDrums: (next) => {
       setDrumSettings(next)
       store("drums", next)
@@ -179,7 +215,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     },
     canUndo: (name) => !!history[name]?.length,
     saving: unsaved > 0,
-    detect: (task) => post(`/${job.id}/detect/${task}`).then(onChanged, report(task === "rhythm" ? text.rhythmFailed : text.generateFailed)),
+    detect: (task, sensitivity = "normal") => post(`/${job.id}/detect/${task}?sensitivity=${sensitivity}`).then(onChanged, report(task === "rhythm" ? text.rhythmFailed : text.generateFailed)),
   }
 
   const toggleLoop = () => setLoop({ ...loop, on: !loop.on })

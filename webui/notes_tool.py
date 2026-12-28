@@ -1,7 +1,7 @@
 """Rhythm and note detection. Runs in its own Python environment, started by server.py as a separate process.
 
     python notes_tool.py rhythm MIX.flac OUT.json        Beat This!  -> beat and downbeat times
-    python notes_tool.py notes STEM.flac OUT.json NAME   Dettato     -> notes in seconds
+    python notes_tool.py notes STEM.flac OUT.json NAME [less|normal|more]   Dettato  -> notes in seconds
 
 The current directory must hold the `dettato` and `beat_this` checkouts and a `weights` folder.
 """
@@ -100,25 +100,33 @@ def hits(tracks, wav, rate):
     return out
 
 
-def notes(path, name):
+# How sure the model has to be of a drum hit, of a pitched note it checks, and of one it adds on checking.
+# Compared on Flypaper: "less" only left notes out, "more" added some and kept the others (one drum hit moved by 20-40 ms).
+SENSITIVITY = {"less": (0.7, 0.55, 0.75), "normal": None, "more": (0.3, 0.3, 0.5)}
+
+
+def notes(path, name, sensitivity="normal"):
     from dettato import Dettato
-    result = Dettato.from_pretrained(device()).transcribe(path)
+    model = Dettato.from_pretrained(device())
+    if SENSITIVITY[sensitivity]:
+        model.drums.th_kit, model.repairer.keep_th, model.repairer.insert_th = SENSITIVITY[sensitivity]
+    result = model.transcribe(path)
     wav, rate = sf.read(path, dtype="float32", always_2d=True)
     wav = wav.mean(1)
     out = hits(result.tracks, wav, rate) if name == "drums" else []
     for track in [] if name == "drums" else result.tracks:
         if track.is_drum:
             continue
-        for on, off, pitch, _ in track.notes:
-            note = {"on": round(float(on), 3), "off": round(float(off), 3), "p": int(pitch)}
+        for on, off, pitch, strength in track.notes:
+            note = {"on": round(float(on), 3), "off": round(float(off), 3), "p": int(pitch), "v": round(float(strength))}
             if name in SINGLE_VOICE and unsure(wav, rate, on, off, pitch, name):
                 note["low"] = True
             out.append(note)
     out.sort(key=lambda n: (n["on"], n["p"]))
-    return {"notes": [{"id": i, **n} for i, n in enumerate(out)]}
+    return {"notes": [{"id": i, **n} for i, n in enumerate(out)], "sensitivity": sensitivity}
 
 
 if __name__ == "__main__":
     kind, source, target = sys.argv[1:4]
-    result = rhythm(source) if kind == "rhythm" else notes(source, sys.argv[4])
+    result = rhythm(source) if kind == "rhythm" else notes(source, *sys.argv[4:6])
     Path(target).write_text(json.dumps(result))
