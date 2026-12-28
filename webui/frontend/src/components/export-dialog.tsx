@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { downloadUrl } from "@/lib/api"
 import { save } from "@/lib/format"
 import { renderSong } from "@/lib/render"
+import { perform } from "@/lib/marks"
 import { midi } from "@/lib/score"
 import { stemLabel } from "@/lib/stems"
 import type { Studio } from "@/lib/studio"
@@ -51,10 +52,10 @@ export function ExportDialog({ studio, open, onOpenChange }: { studio: Studio; o
       link.click()
     } else if (kind === "mix") save(await renderSong(song, settings, { mix: true, metronome }), `${base} - mix${metronome ? " with metronome" : ""}.wav`)
     else if (kind === "click") save(await renderSong(song, settings, { mix: false, metronome: true }), `${base} - metronome.wav`)
-    else if (kind === "midi") save(midi(studio.shown[stem], grid, stemLabel(stem), stem === "drums" ? "drums" : (PROGRAMS[stem] ?? 0)), `${base}.mid`)
+    else if (kind === "midi") save(midi(perform(studio.shown[stem], studio.docs[stem]?.links ?? [], grid, stem), grid, stemLabel(stem), stem === "drums" ? "drums" : (PROGRAMS[stem] ?? 0)), `${base}.mid`)
     else if (kind === "xml") save(new Blob([makeScore(studio, stem, compact).xml], { type: "application/vnd.recordare.musicxml+xml" }), `${base}.musicxml`)
     else {
-      setPages({ stem, svg: await drawPages(makeScore(studio, stem, compact).xml) })
+      setPages({ stem, svg: await drawPages(makeScore(studio, stem, compact, true).xml) })
       onOpenChange(false)
       const title = document.title
       document.title = base

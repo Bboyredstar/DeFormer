@@ -289,7 +289,7 @@ class Note(BaseModel):
 
 class Link(BaseModel):
     """A slur, slide or similar between two notes, by their ids."""
-    kind: Literal["slur", "slide", "hammer", "pull", "tie"]
+    kind: Literal["slur", "slide", "hammer", "pull"]
     a: int
     b: int
 

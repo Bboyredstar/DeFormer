@@ -20,7 +20,7 @@ const run = (notes: ReturnType<typeof tune>, keep: "first" | "second") => {
   const find = (n: typeof notes) => quantize(n, grid)
   const runs = findRuns(find(notes), 0, 7, size)
   const [similar] = findSimilar(find(notes), 0, 7, size, false, runs)
-  const next = merge(notes, notes, similar, keep, grid, false)
+  const next = merge(notes, notes, similar, keep, grid, false).notes
   return { similar, next, runs: findRuns(find(next), 0, 7, size) }
 }
 

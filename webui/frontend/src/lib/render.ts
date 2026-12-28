@@ -43,7 +43,7 @@ export async function renderSong(song: SongData, settings: Settings, what: { mix
       if (channel.source === "recording" || !audibleLevel(settings.channels, k)) return
       const pan = new StereoPannerNode(extra, { pan: channel.pan })
       pan.connect(new GainNode(extra, { gain: audibleLevel(settings.channels, k) })).connect(extra.destination)
-      settings.notes[k]?.forEach((n) => playNote(extra, pan, stem.name, n.on, n.off - n.on, n.p))
+      settings.notes[k]?.forEach((n) => playNote(extra, pan, stem.name, n.on, n.off - n.on, n))
     })
   const base = await extra.startRendering()
   const out = [base.getChannelData(0), base.getChannelData(1)]

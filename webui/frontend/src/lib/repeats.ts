@@ -1,3 +1,4 @@
+import type { Link } from "@/lib/api"
 import type { Chord } from "@/lib/score"
 
 /** `bars` bars from bar `from` on, played `times` times in a row. */
@@ -8,7 +9,7 @@ export type Similar = { from: number; bars: number; before: number; after: numbe
 const LONGEST = 8 // bars in one repeated phrase
 
 /** What stands in each bar, and whether a note is held over the line in front of it. */
-function read(chords: Chord[], first: number, last: number, size: number) {
+function read(chords: Chord[], first: number, last: number, size: number, links: Link[]) {
   const bars = Array.from({ length: last - first + 1 }, () => ({ items: [] as Chord[], held: false }))
   for (const c of chords) {
     const from = Math.floor(c.at / size)
@@ -20,15 +21,26 @@ function read(chords: Chord[], first: number, last: number, size: number) {
       if (b > from) bar.held = true
     }
   }
+  const where = new Map(links.length ? chords.flatMap((c) => c.notes.map((n) => [n.id, { at: c.at, p: n.p }] as const)) : [])
+  const joins = new Map<number, string>()
+  for (const { kind, a, b } of links) {
+    const [from, to] = [where.get(a), where.get(b)]
+    if (!from || !to) continue
+    joins.set(a, `${joins.get(a) ?? ""}${kind}${to.at - from.at}:${to.p}`)
+    // Joined notes stay in one phrase.
+    for (let bar = Math.floor(from.at / size) + 1; bar <= Math.floor(to.at / size); bar++) if (bars[bar - first]) bars[bar - first].held = true
+  }
+  /** All that is written at a note, apart from its place and length. */
+  const written = (n: Chord["notes"][number]) => [n.p, ...[...(n.marks ?? [])].sort(), joins.get(n.id) ?? ""].join("/")
   const keys = bars.map(({ items }, i) =>
-    items.map((c) => `${c.at - (first + i) * size},${c.length},${c.notes.map((n) => n.p).join("+")}`).join(" ")
+    items.map((c) => `${c.at - (first + i) * size},${c.length},${c.notes.map(written).join("+")}`).join(" ")
   )
-  return { bars, keys }
+  return { bars, keys, written }
 }
 
 /** Exact repeats of neighbouring phrases, chosen so that as few bars as possible are printed. No note may be held over the edge of a phrase. */
-export function findRuns(chords: Chord[], firstBar: number, lastBar: number, size: number): Run[] {
-  const { bars, keys } = read(chords, firstBar, lastBar, size)
+export function findRuns(chords: Chord[], firstBar: number, lastBar: number, size: number, links: Link[] = []): Run[] {
+  const { bars, keys } = read(chords, firstBar, lastBar, size, links)
   const count = keys.length
   const free = (i: number) => i >= count || !bars[i].held
   const cost = new Array<number>(count + 1).fill(0)
@@ -69,8 +81,8 @@ export const printedBars = (runs: Run[], firstBar: number, lastBar: number) =>
   Array.from({ length: lastBar - firstBar + 1 }, (_, i) => firstBar + i).filter((bar) => foldBar(runs, bar) === bar)
 
 /** Neighbouring phrases of 1, 2 or 4 bars that are nearly the same: at most a quarter of their notes differ. */
-export function findSimilar(chords: Chord[], firstBar: number, lastBar: number, size: number, drums: boolean, runs: Run[] = []): Similar[] {
-  const { bars, keys } = read(chords, firstBar, lastBar, size)
+export function findSimilar(chords: Chord[], firstBar: number, lastBar: number, size: number, drums: boolean, runs: Run[] = [], links: Link[] = []): Similar[] {
+  const { bars, keys, written } = read(chords, firstBar, lastBar, size, links)
   const count = keys.length
   const free = (i: number) => {
     // A phrase must not cut through an exact repeat that is already there.
@@ -84,7 +96,7 @@ export function findSimilar(chords: Chord[], firstBar: number, lastBar: number, 
       const found = new Map<string, number>()
       for (const c of new Set(bars.slice(from, from + length).flatMap((bar) => bar.items)))
         // Drum hits have no length of their own.
-        for (const n of c.notes) found.set(`${c.at - start},${n.p}${drums ? "" : `,${c.length}`}`, n.id)
+        for (const n of c.notes) found.set(`${c.at - start},${written(n)}${drums ? "" : `,${c.length}`}`, n.id)
       return found
     }
     const [one, two] = [notes(a), notes(b)]

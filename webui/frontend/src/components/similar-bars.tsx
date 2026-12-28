@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import type { Link } from "@/lib/api"
 import type { Similar } from "@/lib/repeats"
 import { musicXml, pitchName, type Chord, type Clef } from "@/lib/score"
 import { barTicks } from "@/lib/steps"
@@ -9,17 +10,17 @@ import type { Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
 import { drawScreen } from "@/lib/verovio"
 
-type Score = { chords: Chord[]; clef: Clef; fifths: number }
+type Score = { chords: Chord[]; clef: Clef; fifths: number; links: Link[] }
 
 /** A few bars, with the notes that the other version lacks in red. */
 function Excerpt({ studio, score, from, bars, differs, title }: { studio: Studio; score: Score; from: number; bars: number; differs: number[]; title: string }) {
   const box = useRef<HTMLDivElement>(null)
   const { grid } = studio
-  const { chords, clef, fifths } = score
+  const { chords, clef, fifths, links } = score
   const drums = clef.sign === "percussion"
   useEffect(() => {
     let current = true
-    const { xml } = musicXml(chords, grid, { title: "", part: "", clef, fifths, only: { from, bars } })
+    const { xml } = musicXml(chords, grid, { title: "", part: "", clef, fifths, links, screen: true, only: { from, bars } })
     drawScreen(xml, box.current!.clientWidth, 40).then((svg) => {
       if (!current || !box.current) return
       box.current.innerHTML = svg
@@ -28,7 +29,7 @@ function Excerpt({ studio, score, from, bars, differs, title }: { studio: Studio
     return () => {
       current = false
     }
-  }, [chords, grid, clef, fifths, from, bars, differs])
+  }, [chords, grid, clef, fifths, links, from, bars, differs])
   const extra = chords.flatMap((c) => c.notes.filter((n) => differs.includes(n.id)).map((n) => {
     const bar = Math.floor(c.at / barTicks(grid))
     const beat = Math.floor((c.at - bar * barTicks(grid)) / (grid.unit * 3)) + 1

@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { drumAtStep, drumStep } from "@/lib/drums"
-import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch } from "@/lib/score"
+import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch, type Rest } from "@/lib/score"
 import { headAt, nearestBar, stepAtY, stepHeight, tickAtX, xAtTick, yAtStep, type Bar, type Head } from "@/lib/staff"
 import { stemLabel } from "@/lib/stems"
-import { barTicks, snapTick, tickAt, tickTime, tripletsIn } from "@/lib/steps"
+import { barTicks, lengthName, snapTick, tickAt, tickTime, tripletsIn } from "@/lib/steps"
 import { findRuns, foldBar } from "@/lib/repeats"
 import { useFrame, type Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
@@ -13,15 +13,16 @@ import { cn } from "@/lib/utils"
 import { drawScreen } from "@/lib/verovio"
 
 /** Everything needed to print or export the notes of one stem. */
-export function makeScore(studio: Pick<Studio, "shown" | "grid" | "job">, stem: string, compact = false) {
+export function makeScore(studio: Pick<Studio, "shown" | "grid" | "job" | "docs">, stem: string, compact = false, screen = false) {
   const notes = studio.shown[stem] ?? []
   const chords = quantize(notes, studio.grid, stem === "drums")
   const clef = chooseClef(stem, notes)
   const fifths = stem === "drums" ? 0 : findKey(notes)
-  const runs = compact ? findRuns(chords, studio.grid.firstBar, studio.grid.lastBar, barTicks(studio.grid)) : []
+  const links = studio.docs[stem]?.links ?? []
+  const runs = compact ? findRuns(chords, studio.grid.firstBar, studio.grid.lastBar, barTicks(studio.grid), links) : []
   const { credit, name } = studio.job
   const line = credit && `${credit.artist}, ${credit.license}`
-  return { chords, clef, fifths, runs, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths, runs }) }
+  return { chords, clef, fifths, runs, links, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths, runs, links, screen }) }
 }
 
 /** A place on the staff the user pointed at: position in ticks, pitch or drum, and the point in the window. */
@@ -29,7 +30,14 @@ export type Spot = { at: number; p: number; x: number; y: number }
 export type Editor = {
   snap: number
   picked: number | null
-  onNote: (id: number, spot: Spot) => void
+  /** The second note of a pair, and the rest the user chose, by its id in the drawing. */
+  also: number | null
+  rest: string | null
+  /** extend: Shift was held, to choose a second note. */
+  onNote: (id: number, spot: Spot, extend: boolean) => void
+  onRest?: (rest: Rest) => void
+  /** Set where notes have a length: the user pulled the end of the chosen note. */
+  onLength?: (length: number) => void
   onEmpty: (spot: Spot) => void
   onMove: (id: number, at: number, p: number) => void
   /** Why the note cannot stand there, or null. */
@@ -88,7 +96,7 @@ function measure(box: HTMLElement, marks: { id: string; at: number }[], printed:
 
 function findHeads(box: HTMLElement): Head[] {
   const origin = box.getBoundingClientRect()
-  return [...box.querySelectorAll("g.note")].map((note) => {
+  return [...box.querySelectorAll('g.note[id^="n"]')].map((note) => {
     const [, id, offset] = /^n(\d+)-(\d+)/.exec(note.id)!
     const r = (note.querySelector(".notehead") ?? note).getBoundingClientRect()
     return { id: Number(id), offset: Number(offset), x: r.left + r.width / 2 - origin.left, y: r.top + r.height / 2 - origin.top }
@@ -112,6 +120,8 @@ export function Sheet(props: {
 }) {
   const { studio, stem, scale, compact = false, tint, editor, onLoop, selecting, onAnchor } = props
   const picked = editor?.picked ?? null
+  const also = editor?.also ?? null
+  const rest = editor?.rest ?? null
   const showLow = !!editor
   const { grid, player, loop } = studio
   const notes = studio.shown[stem]
@@ -131,8 +141,9 @@ export function Sheet(props: {
   const grab = useRef<Grab | null>(null)
   const [ghost, setGhost] = useState<Ghost | null>(null)
   const anchor = useRef<number | null>(null)
+  const [stretch, setStretch] = useState<number | null>(null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const score = useMemo(() => makeScore(studio, stem, compact), [notes, grid, stem, name, credit, compact])
+  const score = useMemo(() => makeScore(studio, stem, compact, true), [notes, studio.docs[stem]?.links, grid, stem, name, credit, compact])
 
   useEffect(() => {
     const watch = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)))
@@ -158,7 +169,7 @@ export function Sheet(props: {
     }
   }, [score, width, scale, grid])
 
-  const parts = (id: number) => [...(box.current?.querySelectorAll(`[id^="n${id}-"]`) ?? [])]
+  const parts = (id: number) => [...(box.current?.querySelectorAll(`[id^="n${id}-"],[id^="g${id}-"]`) ?? [])]
   useEffect(() => {
     if (!showLow) return
     for (const n of notes) if (n.low) parts(n.id).forEach((e) => e.classList.add("low"))
@@ -168,10 +179,16 @@ export function Sheet(props: {
   }, [bars, tint])
   useEffect(() => {
     if (picked == null) return
-    const elements = parts(picked)
+    const elements = [...parts(picked), ...(also == null ? [] : parts(also))]
     elements.forEach((e) => e.classList.add("picked"))
     return () => elements.forEach((e) => e.classList.remove("picked"))
-  }, [bars, picked])
+  }, [bars, picked, also])
+  useEffect(() => {
+    const element = rest && box.current?.querySelector(`[id="${rest}"]`)
+    if (!element) return
+    element.classList.add("picked")
+    return () => element.classList.remove("picked")
+  }, [bars, rest])
 
   useEffect(() => {
     if (!selecting) anchor.current = null
@@ -221,6 +238,33 @@ export function Sheet(props: {
     const touch = (e.nativeEvent as PointerEvent).pointerType !== "mouse"
     const step = stepHeight(bars[0])
     return headAt(heads, e.clientX - origin.left, e.clientY - origin.top, touch ? { across: 16, up: 14 } : { across: step * 2, up: step * 1.4 })
+  }
+
+  /** The rest under the pointer, with some room around it for a finger. */
+  const restUnder = (e: React.MouseEvent) => {
+    const room = (e.nativeEvent as PointerEvent).pointerType === "mouse" ? 4 : 14
+    return score.rests.find(({ id }) => {
+      const r = box.current!.querySelector(`[id="${id}"]`)?.getBoundingClientRect()
+      return r && e.clientX > r.left - room && e.clientX < r.right + room && e.clientY > r.top - room && e.clientY < r.bottom + room
+    })
+  }
+
+  /** The end of the chosen note, which can be pulled. */
+  const long = editor?.onLength ? score.chords.find((c) => c.notes.some((n) => n.id === picked)) : undefined
+  const barIndex = (tick: number) => score.printed.indexOf(Math.floor(tick / barTicks(grid)))
+  const next = long && score.chords[score.chords.indexOf(long) + 1]
+  const lasts = long ? (stretch ?? long.length) : 0
+  const endBar = long && bars[barIndex(long.at + lasts - 1)]
+  // The grip stands below the staff and below every head near it, so it never covers a note.
+  const gripX = endBar ? Math.min(width - 10, xAtTick(endBar, long.at + lasts)) : 0
+  const gripY = endBar ? Math.max(endBar.staffBottom, ...heads.filter((h) => Math.abs(h.x - gripX) < 30 && h.y > endBar.staffTop && h.y < endBar.bottom).map((h) => h.y)) + 8 : 0
+  const pullEnd = (e: React.PointerEvent) => {
+    if (stretch === null || !long) return
+    const origin = box.current!.getBoundingClientRect()
+    const index = Math.max(barIndex(long.at), nearestBar(bars, e.clientX - origin.left, e.clientY - origin.top))
+    const at = snapTick(score.printed[index] * barTicks(grid) + tickAtX(bars[index], e.clientX - origin.left) - bars[index].stops[0].at, editor!.snap, triplets())
+    const most = (next?.at ?? (grid.lastBar + 1) * barTicks(grid)) - long.at
+    setStretch(Math.min(most, Math.max(Math.min(editor!.snap, long.length), at - long.at)))
   }
 
   /** Where the dragged note would land. */
@@ -360,8 +404,10 @@ export function Sheet(props: {
     if (editor) {
       const found = under(e)
       const note = found && notes.find((n) => n.id === found.id)
-      if (note) return editor.onNote(note.id, { at: 0, p: note.p, x: e.clientX, y: e.clientY })
+      if (note) return editor.onNote(note.id, { at: 0, p: note.p, x: e.clientX, y: e.clientY }, e.shiftKey)
       if (!bar) return
+      const pause = editor.onRest && restUnder(e)
+      if (pause) return editor.onRest!(pause)
       const at = within(snapTick(tickAtX(bar, x), editor.snap, triplets()), bars.indexOf(bar))
       editor.onEmpty({ at, p: pitchOn(stepAtY(bar, y)), x: e.clientX, y: e.clientY })
       return
@@ -401,6 +447,17 @@ export function Sheet(props: {
         {editor && handle && (
           <div data-handle aria-hidden className="absolute z-10 size-11 -translate-1/2 cursor-grab touch-none select-none hidden any-pointer-coarse:block" style={{ left: handle.x, top: handle.y }}
             onPointerDown={(e) => take(e, e.pointerType === "mouse" ? under(e) : handle)} onClick={click} {...holding} />
+        )}
+        {long && endBar && !ghost && (
+          <div data-length aria-hidden className="absolute z-10 flex h-11 w-11 -translate-x-1/2 cursor-ew-resize touch-none items-start justify-center pt-1 select-none"
+            style={{ left: gripX, top: gripY }}
+            onPointerDown={(e) => { setStretch(long.length); e.currentTarget.setPointerCapture(e.pointerId) }}
+            onPointerMove={pullEnd}
+            onPointerUp={() => { if (stretch && stretch !== long.length) editor!.onLength!(stretch); setStretch(null) }}
+            onPointerCancel={() => setStretch(null)}>
+            <i className="h-4 w-2.5 rounded-sm bg-[#1f5fd0]" />
+            {stretch !== null && <span className="absolute top-6 rounded bg-[#1f5fd0] px-2 py-1 text-xs font-semibold whitespace-nowrap text-white">{lengthName(stretch, text.lengths)}</span>}
+          </div>
         )}
         {ghost && (
           <div data-ghost className="pointer-events-none absolute z-20" style={{ left: ghost.x, top: ghost.y, color: ghost.reason ? "#c42a1c" : "#1f5fd0" }}>

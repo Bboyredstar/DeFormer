@@ -1,11 +1,11 @@
-import type { Note } from "@/lib/api"
+import type { Link, Note } from "@/lib/api"
 import type { Similar } from "@/lib/repeats"
 import type { Grid } from "@/lib/rhythm"
-import { quantize } from "./score.ts"
+import { quantize, type Chord } from "./score.ts"
 import { barTicks, stepper, tickAt, tickTime } from "./steps.ts"
 
 /** Makes two similar phrases equal: every pass of the other one gets a copy of the notes of the kept one. */
-export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "first" | "second", grid: Grid, drums: boolean, firstId = 0): Note[] {
+export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "first" | "second", grid: Grid, drums: boolean, firstId = 0, links: Link[] = []): { notes: Note[]; links: Link[] } {
   const { from, bars, before, after } = similar
   const size = barTicks(grid)
   const second = from + before * bars
@@ -22,20 +22,31 @@ export function merge(notes: Note[], shown: Note[], similar: Similar, keep: "fir
   const chords = quantize(shown, grid, drums)
   const kept = chords.filter((c) => c.at >= source * size && c.at < source * size + span)
   let id = Math.max(firstId, ...notes.map((n) => n.id + 1))
+  const joined: Link[] = []
   const copies = targets.flatMap((bar) => {
     const shift = (bar - source) * size
-    return kept.flatMap((c) =>
+    const ids = new Map<number, number>()
+    const made = kept.flatMap((c) =>
       c.notes.map((n): Note => {
         // A copy keeps the feel of the original: its distance to the grid stays the same.
         const on = Math.max(0, tickTime(grid, tickAt(grid, n.on) + shift))
+        ids.set(n.id, id)
         return drums ? { ...n, id: id++, on, off: on + 0.1 } : { ...n, id: id++, on, off: Math.max(on + 0.03, tickTime(grid, c.at + c.length + shift)), exact: true }
       })
     )
+    for (const l of links) if (ids.has(l.a) && ids.has(l.b)) joined.push({ ...l, a: ids.get(l.a)!, b: ids.get(l.b)! })
+    return made
   })
   const next = [...notes.filter((n) => !targets.some((bar) => inside(n, bar))), ...copies].sort((a, b) => a.on - b.on)
-  if (drums) return next
-  // A note may be drawn longer or shorter now that something else follows it; its printed length then becomes fixed.
-  const printed = new Map(chords.flatMap((c) => c.notes.map((n) => [n.id, c] as const)))
+  const there = new Set(next.map((n) => n.id))
+  const all = [...links.filter((l) => there.has(l.a) && there.has(l.b)), ...joined]
+  if (drums) return { notes: next, links: all }
+  return { notes: holdLengths(chords, next, grid), links: all }
+}
+
+/** Notes keep the length they were printed with, although something else follows them now. */
+export function holdLengths(before: Chord[], next: Note[], grid: Grid): Note[] {
+  const printed = new Map(before.flatMap((c) => c.notes.map((n) => [n.id, c] as const)))
   const now = new Map(quantize(next, grid).flatMap((c) => c.notes.map((n) => [n.id, c.length] as const)))
   return next.map((n) => {
     const c = printed.get(n.id)

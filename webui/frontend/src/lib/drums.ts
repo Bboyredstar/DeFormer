@@ -35,8 +35,9 @@ function noise(ctx: BaseAudioContext) {
 }
 
 /** Simple synthesized drums; returns the sources so that playback can stop them. */
-export function hit(ctx: BaseAudioContext, to: AudioNode, at: number, midi: number): AudioScheduledSourceNode[] {
-  const fade = (level: number, length: number) => {
+export function hit(ctx: BaseAudioContext, to: AudioNode, at: number, midi: number, strength = 1): AudioScheduledSourceNode[] {
+  const fade = (plain: number, length: number) => {
+    const level = plain * strength
     const gain = new GainNode(ctx, { gain: 0 })
     gain.gain.setValueAtTime(level, at)
     gain.gain.exponentialRampToValueAtTime(0.001, at + length)

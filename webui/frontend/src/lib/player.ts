@@ -1,6 +1,7 @@
 import type { Grid } from "@/lib/rhythm"
-import { api, type Note, type SongData } from "./api.ts"
+import { api, type SongData } from "./api.ts"
 import { hit } from "./drums.ts"
+import type { Sound } from "./marks.ts"
 import { audibleLevel, flowsInto, type Channel } from "./mix.ts"
 
 const CHUNK = 4 // seconds, same as CHUNK_SECONDS in server.py
@@ -10,7 +11,7 @@ const AHEAD = 0.7 // seconds of sound prepared in advance
 
 export type Settings = {
   channels: Channel[]
-  notes: (Note[] | undefined)[]
+  notes: (Sound[] | undefined)[]
   grid: Grid
   metronome: boolean
   metronomeVolume: number
@@ -35,13 +36,18 @@ export function click(ctx: BaseAudioContext, to: AudioNode, at: number, accent: 
   return osc
 }
 
-function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, pitch: number) {
-  const osc = new OscillatorNode(ctx, { type: "triangle", frequency: 440 * 2 ** ((pitch - 69) / 12) })
+function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, pitch: number, level: number, slide?: number) {
+  const hertz = (p: number) => 440 * 2 ** ((p - 69) / 12)
+  const osc = new OscillatorNode(ctx, { type: "triangle", frequency: hertz(pitch) })
   const gain = new GainNode(ctx, { gain: 0 })
   const end = at + Math.max(0.08, length)
   gain.gain.setValueAtTime(0, at)
-  gain.gain.linearRampToValueAtTime(0.28, at + 0.008)
-  gain.gain.exponentialRampToValueAtTime(0.09, end)
+  if (slide !== undefined) {
+    osc.frequency.setValueAtTime(hertz(pitch), at + length / 2)
+    osc.frequency.exponentialRampToValueAtTime(hertz(slide), at + length)
+  }
+  gain.gain.linearRampToValueAtTime(0.28 * level, at + 0.008)
+  gain.gain.exponentialRampToValueAtTime(0.09 * level, end)
   gain.gain.linearRampToValueAtTime(0, end + 0.02)
   osc.connect(gain).connect(to)
   osc.start(at)
@@ -49,9 +55,9 @@ function tone(ctx: BaseAudioContext, to: AudioNode, at: number, length: number, 
   return osc
 }
 
-/** One written note, as a drum or as a plain tone. */
-export const playNote = (ctx: BaseAudioContext, to: AudioNode, stem: string, at: number, length: number, pitch: number) =>
-  stem === "drums" ? hit(ctx, to, at, pitch) : [tone(ctx, to, at, length, pitch)]
+/** One sound, as a drum or as a plain tone. */
+export const playNote = (ctx: BaseAudioContext, to: AudioNode, stem: string, at: number, length: number, { p, level = 1, to: slide }: Pick<Sound, "p" | "level" | "to">) =>
+  stem === "drums" ? hit(ctx, to, at, p, level) : [tone(ctx, to, at, length, p, level, slide)]
 
 /** Stems arrive in 4 s slices; only the last few stay in memory. */
 export class Tape {
@@ -195,11 +201,12 @@ export class Player {
     if (resume) void this.play(false)
     else this.onChange()
   }
-  /** Lets the user hear one note of a stem, whether or not the song plays. */
-  sound(stem: string, pitch: number) {
+  /** Lets the user hear a note of a stem with its grace strokes, whether or not the song plays. */
+  sound(stem: string, sounds: Sound[]) {
     const ctx = this.ctx ?? this.open()
     void ctx.resume()
-    playNote(ctx, ctx.destination, stem, ctx.currentTime + 0.01, 0.3, pitch)
+    const start = Math.min(...sounds.map((s) => s.on))
+    for (const s of sounds) if (s.on - start < 1) playNote(ctx, ctx.destination, stem, ctx.currentTime + 0.01 + s.on - start, Math.min(0.3, s.off - s.on), s)
   }
   dispose() {
     this.halt()
@@ -383,7 +390,7 @@ export class Player {
         this.settings.notes.forEach((notes, k) => {
           for (const n of notes ?? [])
             if (n.on >= start && n.on < stop)
-              playNote(ctx, this.strips[k].notes, this.tape.song.stems[k].name, place(n.on), (n.off - n.on) / pace, n.p).forEach((s) => this.keep(s))
+              playNote(ctx, this.strips[k].notes, this.tape.song.stems[k].name, place(n.on), (n.off - n.on) / pace, n).forEach((s) => this.keep(s))
         })
         if (this.settings.grid.known)
           for (const c of this.settings.grid.clicks(start, stop)) this.keep(click(ctx, this.clicks!, Math.max(when, place(c.time)), c.accent))

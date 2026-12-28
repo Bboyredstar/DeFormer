@@ -1,5 +1,6 @@
 import type { Note } from "@/lib/api"
 import type { Grid } from "@/lib/rhythm"
+import { twoHands } from "./marks.ts"
 import { stepper } from "./steps.ts"
 
 /** What the model heard; see Note for v and ring. */
@@ -20,13 +21,22 @@ const RINGS = -11 // dB; measured: closed hi-hats usually fall below -18, open o
 
 export const isHat = (p: number) => p === CLOSED || p === PEDAL || p === OPEN
 
+type Hit = Pick<Note, "p" | "marks">
+/** Sticks needed to play these hits at once. A flam or a roll on one drum takes both. */
+function handsFor(hits: Hit[]) {
+  const drums = new Map<number, number>()
+  for (const h of hits) if (HANDS.includes(h.p)) drums.set(h.p, Math.max(drums.get(h.p) ?? 1, twoHands(h) ? 2 : 1))
+  return [...drums.values()].reduce((a, b) => a + b, 0)
+}
+
 /** Why this drum cannot join the drums already on a step, or null when it can. */
-export function conflict(p: number, others: number[], rules: DrumSettings["rules"]): "same" | Rule | null {
-  const has = (...any: number[]) => any.some((o) => others.includes(o))
+export function conflict(hit: Hit, others: Hit[], rules: DrumSettings["rules"]): "same" | Rule | null {
+  const { p } = hit
+  const has = (...any: number[]) => others.some((o) => any.includes(o.p))
   if (has(p)) return "same"
   if (rules.hat && ((p === CLOSED && has(OPEN, PEDAL)) || ((p === OPEN || p === PEDAL) && has(CLOSED)))) return "hat"
   if (rules.pedal && ((p === OPEN && has(PEDAL)) || (p === PEDAL && has(OPEN)))) return "pedal"
-  if (rules.hands && HANDS.includes(p) && new Set(others.filter((o) => HANDS.includes(o))).size > 1) return "hands"
+  if (rules.hands && HANDS.includes(p) && handsFor([hit, ...others]) > 2) return "hands"
   return null
 }
 
@@ -39,7 +49,7 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
   const hidden = new Map<number, Hidden>()
   const model = (n: Note) => {
     const h = heard.get(n.id)
-    return h && h.p === n.p && Math.abs(h.on - n.on) < 0.002 ? h : undefined
+    return h && !n.marks?.length && h.p === n.p && Math.abs(h.on - n.on) < 0.002 ? h : undefined
   }
   const fixed = (n: Note) => keep.includes(n.id) || (!!raw && !model(n))
   const strength = (n: Note) => model(n)?.v ?? 64
@@ -90,7 +100,7 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
     }
     if (rules.hands) {
       let hands = step.filter((n) => HANDS.includes(n.p) && !hidden.has(n.id))
-      while (new Set(hands.map((n) => n.p)).size > 2) {
+      while (handsFor(hands) > 2) {
         // Cymbals leak into a snare hit more often than the other way round.
         const bleed = hands.some((n) => CYMBALS.includes(n.p) && !fixed(n))
         const free = hands.filter((n) => !fixed(n) && !(bleed && n.p === SNARE))

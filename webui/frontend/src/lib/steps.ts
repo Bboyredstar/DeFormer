@@ -10,6 +10,9 @@ export const tickAt = (grid: Grid, time: number) => grid.beatAt(time) * grid.uni
 export const tickTime = (grid: Grid, tick: number) => grid.timeAt(tick / (grid.unit * SIXTEENTH))
 export const barTicks = (grid: Grid) => grid.perBar * grid.unit * SIXTEENTH
 
+/** A length in words, or as a fraction when it takes several tied notes. */
+export const lengthName = (ticks: number, names: Record<string, string>) => names[ticks] ?? (ticks % SIXTEENTH ? `${ticks / THIRD}/12` : `${ticks / SIXTEENTH}/16`)
+
 export const quarterOf = (tick: number) => Math.floor(tick / QUARTER)
 const nearest = (tick: number, size: number) => Math.round(tick / size) * size || 0
 

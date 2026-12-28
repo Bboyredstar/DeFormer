@@ -35,6 +35,7 @@ export function NewNotes({ studio, stem, source, onClose }: { studio: Studio; st
     return { sheet: { ...studio.shown, [stem]: [...after, ...gone].sort((a, b) => a.on - b.on) }, tint, count: { added: added.length, changed: changed.length, removed: removed.length } }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [next, before, drums, kit.settings, grid, stem])
+  const colouredDocs = useMemo(() => ({ ...docs, [stem]: { ...doc, links: next?.links ?? [] } }), [docs, stem, doc, next])
   if (!next) return null
   const legend = [[text.addedCount(count.added), "bg-[#12803a]"], [text.changedCount(count.changed), "bg-[#1f5fd0]"], [text.removedCount(count.removed), "bg-[#c42a1c]/50"]]
   return (
@@ -58,7 +59,7 @@ export function NewNotes({ studio, stem, source, onClose }: { studio: Studio; st
         </span>
         <p className="w-full text-sm text-muted-foreground">{!tint.size && `${text.noChange} `}{text.previewHint}</p>
       </Tools>
-      <Sheet studio={{ ...studio, shown: sheet }} stem={stem} scale={45} tint={tint} />
+      <Sheet studio={{ ...studio, shown: sheet, docs: colouredDocs }} stem={stem} scale={45} tint={tint} />
     </>
   )
 }

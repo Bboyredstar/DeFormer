@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react"
 
-import type { Job, Note, Sensitivity, SongData, StemDoc } from "@/lib/api"
+import type { Job, Link, Note, Sensitivity, SongData, StemDoc } from "@/lib/api"
 import type { DrumSettings, Hidden } from "@/lib/drum-rules"
 import type { Player, Settings } from "@/lib/player"
 import type { Plan } from "@/lib/regenerate"
@@ -43,7 +43,8 @@ export type Studio = {
   nextId: (stem: string) => number
   drums: { settings: DrumSettings; hidden: Hidden[] }
   setDrums: (next: DrumSettings) => void
-  editNotes: (stem: string, next: Note[]) => void
+  /** links: only when they change too; those that lost a note go by themselves. */
+  editNotes: (stem: string, next: Note[], links?: Link[]) => void
   undo: (stem: string) => void
   canUndo: (stem: string) => boolean
   saving: boolean

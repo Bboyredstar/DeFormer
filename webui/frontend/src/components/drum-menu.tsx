@@ -3,6 +3,8 @@ import { createPortal } from "react-dom"
 import { Trash2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import type { Mark } from "@/lib/api"
+import { DRUM_MARKS } from "@/lib/marks"
 import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
 
@@ -24,10 +26,21 @@ export function DrumMenu(props: {
   reason: (drum: number) => string | null
   onChoose: (drum: number) => void
   onRemove?: () => void
+  /** The techniques of the clicked hit: a second page of the ring. */
+  techniques?: { marks: Mark[]; reason: (mark: Mark) => string | null; onToggle: (mark: Mark) => void }
   onClose: () => void
 }) {
-  const { x, y, current, reason, onChoose, onRemove, onClose } = props
-  const [active, setActive] = useState(props.first)
+  const { x, y, current, onChoose, onRemove, onClose, techniques } = props
+  const [drum, setDrum] = useState(props.first)
+  const [mark, setMark] = useState<Mark | null>(null) // set while the second page is open
+  // Both pages are rings of the same kind; items are drums on the first and techniques on the second.
+  const paged = techniques && mark
+  const items: (number | Mark)[] = paged ? DRUM_MARKS : ORDER
+  const active = paged ? mark : drum
+  const setActive = (item: number | Mark) => (typeof item === "number" ? setDrum(item) : setMark(item))
+  const reason = (item: number | Mark) => (typeof item === "number" ? props.reason(item) : techniques!.marks.includes(item) ? null : techniques!.reason(item))
+  const nameOf = (item: number | Mark) => (typeof item === "number" ? text.drums[item] : text.marks[item])
+  const checked = (item: number | Mark) => (typeof item === "number" ? item === current : techniques!.marks.includes(item))
   const ring = useRef<HTMLDivElement>(null)
   const still = useRef(true) // the pointer has not left the clicked point
   const opened = useRef(0)
@@ -40,7 +53,7 @@ export function DrumMenu(props: {
     const before = document.activeElement as HTMLElement | null
     return () => before?.focus({ preventScroll: true })
   }, [])
-  useEffect(() => ring.current?.querySelector<HTMLElement>(`[data-drum="${active}"]`)?.focus({ preventScroll: true }), [active])
+  useEffect(() => ring.current?.querySelector<HTMLElement>(`[data-item="${active}"]`)?.focus({ preventScroll: true }), [active])
   useEffect(() => {
     window.addEventListener("scroll", onClose, true)
     window.addEventListener("resize", onClose)
@@ -50,19 +63,23 @@ export function DrumMenu(props: {
     }
   })
 
-  const choose = (drum: number) => {
-    if (reason(drum)) setActive(drum)
-    else onChoose(drum)
+  const choose = (item: number | Mark) => {
+    if (reason(item) || typeof item !== "number") setActive(item)
+    if (reason(item)) return
+    if (typeof item === "number") onChoose(item)
+    else techniques!.onToggle(item)
   }
+  const turnPage = () => setMark(mark ? null : DRUM_MARKS[0])
   const near = (e: React.MouseEvent) => Math.hypot(e.clientX - x, e.clientY - y) < 8
-  const turn = (by: number) => setActive(ORDER[(ORDER.indexOf(active) + by + ORDER.length) % ORDER.length])
+  const turn = (by: number) => setActive(items[(items.indexOf(active) + by + items.length) % items.length])
   const key = (e: React.KeyboardEvent) => {
-    const onDelete = (e.target as HTMLElement).closest("[data-remove]")
+    const onDelete = (e.target as HTMLElement).closest("[data-inner]")
     if (e.key === "ArrowRight" || e.key === "ArrowDown") turn(1)
     else if (e.key === "ArrowLeft" || e.key === "ArrowUp") turn(-1)
     else if ((e.key === "Enter" || e.key === " ") && !onDelete) choose(active)
     else if ((e.key === "Delete" || e.key === "Backspace") && onRemove) onRemove()
     else if (e.key === "Escape" || (e.key === "Tab" && !onRemove)) onClose()
+    else if (e.key.toLowerCase() === "t" && techniques) turnPage()
     else return
     e.preventDefault()
     e.stopPropagation()
@@ -74,9 +91,10 @@ export function DrumMenu(props: {
       onPointerMove={(e) => { if (!near(e)) still.current = false }}
       onClickCapture={(e) => {
         // A second click on the same point takes the drum that is offered first. Near an edge another drum may lie
-        // there; a finger cannot be seen moving away from it, so then only a quick tap counts.
+        // there; a finger cannot be seen moving away from it, so then only a quick tap counts. On a hit that is there,
+        // the point holds the button for its techniques instead.
         const late = (left !== x || top !== y) && (e.nativeEvent as PointerEvent).pointerType !== "mouse" && performance.now() - opened.current > 600
-        if (e.detail === 0 || !still.current || !near(e) || late) return
+        if (e.detail === 0 || techniques || !still.current || !near(e) || late) return
         e.stopPropagation()
         choose(active)
       }}
@@ -85,38 +103,40 @@ export function DrumMenu(props: {
     >
       <div ref={ring} role="menu" aria-label={current === undefined ? text.addHere : text.changeHere} className="absolute size-0" style={{ left, top }}>
         <div className="absolute -top-32 -left-32 size-64 rounded-full bg-popover shadow-2xl ring-1 ring-foreground/15" />
-        {ORDER.map((drum, i) => {
-          const angle = (i / ORDER.length) * 2 * Math.PI
-          const blocked = reason(drum)
+        {items.map((item, i) => {
+          const angle = (i / items.length) * 2 * Math.PI
+          const blocked = reason(item)
           return (
             <button
-              key={drum}
+              key={item}
               type="button"
-              role="menuitemradio"
-              data-drum={drum}
-              aria-checked={drum === current}
+              role={paged ? "menuitemcheckbox" : "menuitemradio"}
+              data-item={item}
+              aria-checked={checked(item)}
               aria-disabled={!!blocked}
-              aria-label={blocked ? `${text.drums[drum]}: ${blocked}` : text.drums[drum]}
-              tabIndex={drum === active ? 0 : -1}
+              aria-label={blocked ? `${nameOf(item)}: ${blocked}` : nameOf(item)}
+              tabIndex={item === active ? 0 : -1}
               className={cn(
                 "absolute flex size-14 -translate-1/2 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground outline-none",
-                drum === current && "ring-2 ring-foreground/60",
+                checked(item) && (paged ? "bg-cycle text-primary-foreground" : "ring-2 ring-foreground/60"),
                 blocked && "bg-transparent text-muted-foreground line-through",
-                drum === active && (blocked ? "ring-2 ring-muted-foreground" : "bg-primary text-primary-foreground")
+                item === active && (blocked ? "ring-2 ring-muted-foreground" : checked(item) && paged ? "ring-2 ring-foreground" : "bg-primary text-primary-foreground")
               )}
               style={{ left: Math.sin(angle) * RADIUS, top: -Math.cos(angle) * RADIUS }}
-              onPointerEnter={(e) => { if (e.pointerType === "mouse" && !still.current) setActive(drum) }}
-              onClick={() => choose(drum)}
+              onPointerEnter={(e) => { if (e.pointerType === "mouse" && !still.current) setActive(item) }}
+              onClick={() => choose(item)}
             >
-              {text.drumsShort[drum]}
+              {typeof item === "number" ? text.drumsShort[item] : text.marks[item]}
             </button>
           )
         })}
-        <div className={cn("absolute flex w-32 -translate-x-1/2 flex-col items-center gap-0.5 text-center", onRemove ? "bottom-2.5" : "-translate-y-1/2")}>
-          <b className="text-sm leading-tight" aria-hidden>{text.drums[active]}</b>
+        <div className={cn("absolute flex w-32 -translate-x-1/2 flex-col items-center gap-0.5 text-center", techniques ? "bottom-[26px]" : "-translate-y-1/2")}>
+          <b className="text-sm leading-tight" aria-hidden>{nameOf(active)}</b>
           {why && <span role="status" className="text-xs leading-tight text-muted-foreground">{why}</span>}
         </div>
-        {onRemove && <Button data-remove variant="destructive" className="absolute top-2.5 h-11 -translate-x-1/2" onClick={onRemove}><Trash2Icon /> {text.delete}</Button>}
+        {paged && !why && <span className="absolute top-[26px] w-24 -translate-x-1/2 text-center text-xs leading-tight text-muted-foreground">{text.markHints[mark]}</span>}
+        {techniques && <Button data-inner variant="secondary" title="T" className="absolute h-11 -translate-1/2" onClick={turnPage}>{paged ? text.allDrums : text.technique}</Button>}
+        {onRemove && !paged && <Button data-inner variant="destructive" size="icon" aria-label={text.delete} title={text.delete} className="absolute top-[26px] size-11 -translate-x-1/2" onClick={onRemove}><Trash2Icon /></Button>}
       </div>
     </div>,
     document.body

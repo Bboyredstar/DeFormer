@@ -27,7 +27,7 @@ export type SongData = Job & { duration: number; rate: number; stems: Stem[] }
 export type Note = { id: number; on: number; off: number; p: number; low?: boolean; exact?: boolean; triplet?: boolean; v?: number; ring?: number; marks?: Mark[] }
 export type Mark = "flam" | "drag" | "ruff" | "roll" | "accent" | "ghost" | "staccato"
 /** Joins two notes by their ids. */
-export type Link = { kind: "slur" | "slide" | "hammer" | "pull" | "tie"; a: number; b: number }
+export type Link = { kind: "slur" | "slide" | "hammer" | "pull"; a: number; b: number }
 export type Sensitivity = "less" | "normal" | "more"
 export type Heard = { notes: Note[]; sensitivity?: Sensitivity | null }
 /** The notes of one stem. raw: what the model heard. made: raw after the rules, before the user's edits; null means raw itself.

@@ -11,9 +11,10 @@ import { Tracks } from "@/components/tracks"
 import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
-import { api, getJson, post, postJson, putJson, type DrumData, type Job, type Note, type RhythmData, type SongData, type StemDoc } from "@/lib/api"
+import { api, getJson, post, postJson, putJson, type DrumData, type Job, type Link, type Note, type RhythmData, type SongData, type StemDoc } from "@/lib/api"
 import { ALL_RULES, applyRules, type DrumSettings, type Hidden } from "@/lib/drum-rules"
 import { clock } from "@/lib/format"
+import { perform, soundLinks } from "@/lib/marks"
 import { silenced, withoutPart } from "@/lib/mix"
 import { Player, type Settings } from "@/lib/player"
 import { AS_DETECTED, Grid, type RhythmSettings } from "@/lib/rhythm"
@@ -94,7 +95,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   /** The stored version of each stem's notes. The server refuses changes made to an older one. */
   const revs = useRef<Record<string, number>>(Object.fromEntries(Object.entries(savedDocs).map(([name, doc]) => [name, doc.rev])))
   const [drumSettings, setDrumSettings] = useState<DrumSettings>(() => complete(savedDrums.settings))
-  const [history, setHistory] = useState<Record<string, Note[][]>>({})
+  const [history, setHistory] = useState<Record<string, { notes: Note[]; links: Link[] }[]>>({})
   const [unsaved, setUnsaved] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [adjusting, setAdjusting] = useState(false)
@@ -112,6 +113,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     const { kept, hidden } = applyRules(notes.drums, heard, drumSettings, grid)
     return { shown: { ...notes, drums: kept }, hidden }
   }, [notes, heard, drumSettings, grid])
+  const sounds = useMemo(() => Object.fromEntries(Object.entries(shown).map(([name, list]) => [name, perform(list, docs[name]?.links ?? [], grid, name)])), [shown, docs, grid])
   const [mix, setMix] = useState(() => ({
     channels: song.stems.map((): Settings["channels"][number] => ({ volume: 1, pan: 0, muted: false, solo: false, source: "recording" })),
     metronome: false,
@@ -129,10 +131,10 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
       speed: tab === "practice" ? mix.speed : 1,
       countInRepeat: tab === "practice" && mix.countInRepeat,
       grid,
-      notes: song.stems.map((s) => shown[s.name]),
+      notes: song.stems.map((s) => sounds[s.name]),
       loop: loop.on ? { from: grid.barTime(clamp(loop.from)), to: grid.barTime(clamp(loop.to) + 1) } : null,
     }
-  }, [mix, grid, shown, loop, tab, song.stems, mutePart, stem])
+  }, [mix, grid, sounds, loop, tab, song.stems, mutePart, stem])
 
   const [player] = useState(() => new Player(song, settings))
   useEffect(() => {
@@ -162,10 +164,11 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     return sent
   }
   const store = (path: string, body: unknown) => void send(() => putJson(`/${job.id}/${path}`, body), text.saveFailed)
-  const put = (name: string, next: Note[]) => {
+  const put = (name: string, next: Note[], links: Link[]) => {
     setNotes((old) => ({ ...old, [name]: next }))
+    if (links !== docs[name].links) setDocs((old) => ({ ...old, [name]: { ...old[name], links } }))
     void send(async () => {
-      const saved = await putJson(`/${job.id}/notes/${name}`, { notes: next, links: docs[name].links, rev: revs.current[name] })
+      const saved = await putJson(`/${job.id}/notes/${name}`, { notes: next, links, rev: revs.current[name] })
       revs.current[name] = (await saved.json()).rev
     }, text.saveFailed)
   }
@@ -203,15 +206,15 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
     },
     set: (change) => setMix((old) => ({ ...old, ...change })),
     setChannel: (index, change) => setMix((old) => ({ ...old, channels: old.channels.map((c, i) => (i === index ? { ...c, ...change } : c)) })),
-    editNotes: (name, next) => {
-      setHistory((old) => ({ ...old, [name]: [...(old[name] ?? []), notes[name]].slice(-100) }))
-      put(name, next)
+    editNotes: (name, next, links = docs[name].links) => {
+      setHistory((old) => ({ ...old, [name]: [...(old[name] ?? []), { notes: notes[name], links: docs[name].links }].slice(-100) }))
+      put(name, next, soundLinks(links, next))
     },
     undo: (name) => {
       const last = history[name]?.at(-1)
       if (!last) return
       setHistory((old) => ({ ...old, [name]: old[name].slice(0, -1) }))
-      put(name, last)
+      put(name, last.notes, last.links)
     },
     canUndo: (name) => !!history[name]?.length,
     saving: unsaved > 0,
