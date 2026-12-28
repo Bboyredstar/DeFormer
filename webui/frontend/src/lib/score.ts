@@ -1,6 +1,7 @@
 import type { Note } from "@/lib/api"
 import type { Grid } from "@/lib/rhythm"
 import { drumOf, DRUMS } from "./drums.ts"
+import { printedBars, runAt, type Run } from "./repeats.ts"
 import { barTicks, QUARTER, quarterOf, settle, SIXTEENTH, THIRD, tickAt, tripletsIn } from "./steps.ts"
 import { text } from "./text.ts"
 
@@ -130,8 +131,9 @@ const escape = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};
 
 type Printed = { at: number; length: number; chord: Chord | null; start: boolean; stop: boolean; id: string }
 
-export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number }) {
-  const { clef, fifths } = info
+export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number; runs?: Run[]; only?: { from: number; bars: number } }) {
+  const { clef, fifths, runs = [], only } = info
+  const printed = printedBars(runs, grid.firstBar, grid.lastBar).filter((bar) => !only || (bar >= only.from && bar < only.from + only.bars))
   const drums = clef.sign === "percussion"
   const size = barTicks(grid)
   const compound = grid.meter === "6/8"
@@ -140,7 +142,7 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
   const triplets = new Set(chords.flatMap((c) => [c.at, c.at + c.length]).filter((at) => at % SIXTEENTH).map(quarterOf))
   const marks: Mark[] = []
   const bars: string[] = []
-  for (let bar = grid.firstBar; bar <= grid.lastBar; bar++) {
+  for (const bar of printed) {
     const from = bar * size
     const items: Printed[] = []
     let at = from
@@ -219,12 +221,21 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
         .join("")
     })
     const head =
-      bar === grid.firstBar
+      bar === printed[0]
         ? `<attributes><divisions>${QUARTER}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
           `<clef><sign>${clef.sign}</sign><line>${clef.line}</line>${clef.octave ? `<clef-octave-change>${clef.octave}</clef-octave-change>` : ""}</clef></attributes>` +
-          `<direction placement="above"><direction-type><metronome><beat-unit>${compound ? "eighth" : "quarter"}</beat-unit><per-minute>${Math.round(grid.bpm)}</per-minute></metronome></direction-type><sound tempo="${(grid.bpm * grid.unit) / 4}"/></direction>`
+          (only ? "" : `<direction placement="above"><direction-type><metronome><beat-unit>${compound ? "eighth" : "quarter"}</beat-unit><per-minute>${Math.round(grid.bpm)}</per-minute></metronome></direction-type><sound tempo="${(grid.bpm * grid.unit) / 4}"/></direction>`)
         : ""
-    bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${body.join("")}${bar === grid.lastBar ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>' : ""}</measure>`)
+    // The first pass is printed between repeat signs; later bars keep their real numbers.
+    const run = runAt(runs, bar)
+    const opens = run?.from === bar
+      ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' +
+        `<direction placement="above"><direction-type><words font-weight="bold">${escape(text.times(run.times))}</words></direction-type></direction>`
+      : ""
+    const closes = run && bar === run.from + run.bars - 1
+      ? `<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${run.times}"/></barline>`
+      : bar === grid.lastBar && !only ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>' : ""
+    bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${opens}${body.join("")}${closes}</measure>`)
   }
   const kit = drums
     ? DRUMS.map((d) => `<score-instrument id="P1-I${d.midi}"><instrument-name>${escape(text.drums[d.midi])}</instrument-name></score-instrument>`).join("") +
@@ -235,7 +246,7 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     `<score-partwise version="4.0"><work><work-title>${escape(info.title)}</work-title></work>` +
     `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>` +
     `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name>${kit}</score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
-  return { xml, marks }
+  return { xml, marks, printed }
 }
 
 /** MIDI file whose tempo follows the grid, so bars line up in any DAW. */

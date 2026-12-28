@@ -6,20 +6,22 @@ import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quan
 import { headAt, nearestBar, stepAtY, stepHeight, tickAtX, xAtTick, yAtStep, type Bar, type Head } from "@/lib/staff"
 import { stemLabel } from "@/lib/stems"
 import { barTicks, snapTick, tickAt, tickTime, tripletsIn } from "@/lib/steps"
+import { findRuns, foldBar } from "@/lib/repeats"
 import { useFrame, type Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
 import { drawScreen } from "@/lib/verovio"
 
 /** Everything needed to print or export the notes of one stem. */
-export function makeScore(studio: Studio, stem: string) {
+export function makeScore(studio: Pick<Studio, "shown" | "grid" | "job">, stem: string, compact = false) {
   const notes = studio.shown[stem] ?? []
   const chords = quantize(notes, studio.grid, stem === "drums")
   const clef = chooseClef(stem, notes)
   const fifths = stem === "drums" ? 0 : findKey(notes)
+  const runs = compact ? findRuns(chords, studio.grid.firstBar, studio.grid.lastBar, barTicks(studio.grid)) : []
   const { credit, name } = studio.job
   const line = credit && `${credit.artist}, ${credit.license}`
-  return { chords, clef, fifths, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths }) }
+  return { chords, clef, fifths, runs, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths, runs }) }
 }
 
 /** A place on the staff the user pointed at: position in ticks, pitch or drum, and the point in the window. */
@@ -50,7 +52,7 @@ type Ghost = { x: number; y: number; size: number; at: number; p: number; reason
 const bandTop = (b: Bar) => Math.max(b.top, b.staffTop - 44)
 
 /** Reads back where the engraver put bars and notes, relative to the drawing. */
-function measure(box: HTMLElement, marks: { id: string; at: number }[], first: number, size: number): Bar[] {
+function measure(box: HTMLElement, marks: { id: string; at: number }[], printed: number[], size: number): Bar[] {
   const origin = box.getBoundingClientRect()
   const stops = new Map<number, { at: number; x: number }[]>()
   for (const { id, at } of marks) {
@@ -68,7 +70,7 @@ function measure(box: HTMLElement, marks: { id: string; at: number }[], first: n
     const lines = [...element.querySelectorAll("g.staff > path")].slice(0, 5).map((p) => p.getBoundingClientRect())
     const system = element.closest("g.system")!.getBoundingClientRect()
     const [top, bottom] = [lines[0], lines[4]]
-    const bar = first + i
+    const bar = printed[i]
     const list = stops.get(bar) ?? []
     const left = top.left - origin.left
     const right = top.right - origin.left
@@ -97,6 +99,8 @@ export function Sheet(props: {
   studio: Studio
   stem: string
   scale: number
+  /** Prints exact repeats once. */
+  compact?: boolean
   /** Set where the notes can be changed. */
   editor?: Editor
   /** Shows the loop and lets the user choose it: drag with a mouse, or tap two bars while `selecting`. */
@@ -104,7 +108,7 @@ export function Sheet(props: {
   selecting?: boolean
   onAnchor?: (chosen: boolean) => void
 }) {
-  const { studio, stem, scale, editor, onLoop, selecting, onAnchor } = props
+  const { studio, stem, scale, compact = false, editor, onLoop, selecting, onAnchor } = props
   const picked = editor?.picked ?? null
   const showLow = !!editor
   const { grid, player, loop } = studio
@@ -126,7 +130,7 @@ export function Sheet(props: {
   const [ghost, setGhost] = useState<Ghost | null>(null)
   const anchor = useRef<number | null>(null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const score = useMemo(() => makeScore(studio, stem), [notes, grid, stem, name, credit])
+  const score = useMemo(() => makeScore(studio, stem, compact), [notes, grid, stem, name, credit, compact])
 
   useEffect(() => {
     const watch = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)))
@@ -142,7 +146,7 @@ export function Sheet(props: {
         if (!current || !box.current) return
         box.current.innerHTML = svg
         lit.current = { ids: "", elements: [] }
-        setLaid({ bars: measure(box.current, score.marks, grid.firstBar, barTicks(grid)), heads: findHeads(box.current) })
+        setLaid({ bars: measure(box.current, score.marks, score.printed, barTicks(grid)), heads: findHeads(box.current) })
         setFailed(false)
       },
       () => current && setFailed(true)
@@ -172,7 +176,7 @@ export function Sheet(props: {
   const barUnder = (e: React.MouseEvent) => {
     const origin = box.current!.getBoundingClientRect()
     const [x, y] = [e.clientX - origin.left, e.clientY - origin.top]
-    return grid.firstBar + nearestBar(bars, x, y)
+    return score.printed[nearestBar(bars, x, y)]
   }
   const range = (a: number, b: number) => ({ from: Math.min(a, b), to: Math.max(a, b) })
   const hold = (e: React.PointerEvent, fixed: number, moved = false) => {
@@ -205,7 +209,7 @@ export function Sheet(props: {
   const lineOf = (p: number) => (drums ? drumStep(p) : stepOfPitch(p, score.fifths)) - bottom
   const pitchOn = (line: number) => (drums ? drumAtStep(bottom + line) : Math.min(108, Math.max(21, pitchAtStep(bottom + line, score.fifths))))
   const triplets = () => tripletsIn(notes, grid)
-  const within = (at: number, bar: number) => Math.max((grid.firstBar + bar) * barTicks(grid), Math.min((grid.firstBar + bar + 1) * barTicks(grid) - Math.min(editor!.snap, 4), at))
+  const within = (at: number, bar: number) => Math.max(score.printed[bar] * barTicks(grid), Math.min((score.printed[bar] + 1) * barTicks(grid) - Math.min(editor!.snap, 4), at))
   /** The notehead under the pointer; a finger may miss by more than a mouse. */
   const under = (e: React.MouseEvent) => {
     const origin = box.current!.getBoundingClientRect()
@@ -296,9 +300,13 @@ export function Sheet(props: {
         preview()
       }
     }
-    const at = tickAt(grid, player.time)
     const size = barTicks(grid)
-    const bar = bars[Math.min(bars.length - 1, Math.max(0, Math.floor(at / size) - grid.firstBar))]
+    const time = tickAt(grid, player.time)
+    const real = Math.min(grid.lastBar, Math.max(grid.firstBar, Math.floor(time / size)))
+    // While a repeat plays, the playhead goes over its printed bars again.
+    const here = foldBar(score.runs, real)
+    const at = time + (here - real) * size
+    const bar = bars[score.printed.indexOf(here)] ?? bars[0]
     let i = bar.stops.findLastIndex((s) => s.at <= at)
     i = Math.min(Math.max(0, i), bar.stops.length - 2)
     const [a, b] = [bar.stops[i], bar.stops[i + 1]]

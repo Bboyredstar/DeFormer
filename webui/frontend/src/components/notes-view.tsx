@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useState } from "react"
+import { RepeatIcon } from "lucide-react"
 
 import { Choice, Switch, Tools } from "@/components/controls"
 import { DrumMenu } from "@/components/drum-menu"
 import { DrumRules } from "@/components/drum-rules"
-import { Sheet, type Editor } from "@/components/sheet"
+import { makeScore, Sheet, type Editor } from "@/components/sheet"
+import { SimilarBars } from "@/components/similar-bars"
 import { Button } from "@/components/ui/button"
+import { Dialog } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import type { Note } from "@/lib/api"
+import { loadCompact, saveCompact, type CompactView } from "@/lib/compact"
 import { conflict, isHat } from "@/lib/drum-rules"
 import { DRUMS, drumStep } from "@/lib/drums"
+import { merge } from "@/lib/merge"
 import type { Source } from "@/lib/player"
-import { quantize } from "@/lib/score"
+import { findSimilar, foldBar, runAt, type Run } from "@/lib/repeats"
+import { chooseClef } from "@/lib/score"
 import { canNotate, stemLabel } from "@/lib/stems"
 import { barTicks, QUARTER, SIXTEENTH, snapTick, stepper, THIRD, tickAt, tickTime, tripletsIn } from "@/lib/steps"
 import type { Studio } from "@/lib/studio"
@@ -60,6 +66,11 @@ export function Generate({ studio }: { studio: Studio }) {
 const instrument = (p: number) => (isHat(p) ? 0 : p)
 const SNAP_KEY = "stemroom.snap"
 type Menu = { x: number; y: number; at: number; first: number; id?: number }
+/** `next` takes the place of `old`; without `old` it is new, without `next` the old note goes. */
+type Change = { next?: Note; old?: Note }
+/** What to do in one pass of a repeat; `shift` is its distance to the printed pass in ticks. */
+type Edit = (shift: number) => Change[]
+const nameOf = (run: Run) => `${run.from}.${run.bars}.${run.times}`
 
 export function NotesView({ studio }: { studio: Studio }) {
   const { song, grid, settings, setChannel, player, stem: index } = studio
@@ -75,7 +86,26 @@ export function NotesView({ studio }: { studio: Studio }) {
   const drums = stem === "drums"
   const shown = studio.shown[stem] as Note[] | undefined
   const note = shown?.find((n) => n.id === picked)
-  const chords = useMemo(() => (shown ? quantize(shown, grid, drums) : []), [shown, grid, drums])
+  const [compact, setCompactState] = useState(() => loadCompact(studio.job.id, stem))
+  const score = useMemo(
+    () => (shown ? makeScore({ shown: { [stem]: shown }, grid, job: studio.job }, stem, compact.on) : { chords: [], runs: [], printed: [], clef: chooseClef(stem, []), fifths: 0 }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shown, grid, stem, compact.on]
+  )
+  const { chords, runs } = score
+  const similar = useMemo(
+    () => (compact.on ? findSimilar(chords, grid.firstBar, grid.lastBar, barTicks(grid), drums, runs).filter((x) => !compact.left.includes(`${x.from}.${x.bars}`)) : []),
+    [chords, runs, grid, drums, compact]
+  )
+  const [asking, setAsking] = useState<{ run: Run; edit: Edit; sound: boolean } | null>(null)
+  const [which, setWhich] = useState(0)
+  /** Repeats for which the user chose to change every pass. */
+  const [everywhere, setEverywhere] = useState<string[]>([])
+  const setCompact = (view: CompactView) => {
+    setCompactState(view)
+    saveCompact(studio.job.id, stem, view)
+    setPicked(null)
+  }
   const chordOf = (n: Note) => chords.find((c) => c.notes.includes(n))
   const chord = note && chordOf(note)
   const setSnap = (value: number) => {
@@ -104,33 +134,60 @@ export function NotesView({ studio }: { studio: Studio }) {
     return why && { same: text.taken, hands: text.tooMany, hat: text.hatTaken, pedal: text.hatTaken, repeat: text.taken }[why]
   }
 
-  /** Puts a new or changed note in place of `old`. Hits that rules had hidden around it do not come back in its place. */
-  const place = (next: Note, old?: Note) => {
-    const { hidden, twins } = around(next, old)
-    const gone = new Set([...twins, ...hidden.filter((h) => instrument(h.p) === instrument(next.p)), ...(old ? around(old, old).hidden : [])].map((n) => n.id))
-    if (old) gone.add(old.id)
-    studio.editNotes(stem, [...notes!.filter((n) => !gone.has(n.id)), next].sort((a, b) => a.on - b.on))
-    setPicked(next.id)
-    player.sound(stem, next.p)
+  /** One undo step. Hits that rules had hidden around a changed note do not come back in its place. */
+  const commit = (changes: Change[], sound = true) => {
+    const gone = new Set<number>()
+    let id = Math.max(-1, ...notes!.map((n) => n.id)) + 1
+    const added = changes.flatMap(({ next, old }) => {
+      if (old) [old, ...around(old, old).hidden, ...around(old, old).twins].forEach((n) => gone.add(n.id))
+      if (!next) return []
+      around(next, old).hidden.filter((h) => instrument(h.p) === instrument(next.p)).forEach((n) => gone.add(n.id))
+      return [next.id < 0 ? { ...next, id: id++ } : next]
+    })
+    studio.editNotes(stem, [...notes!.filter((n) => !gone.has(n.id)), ...added].sort((a, b) => a.on - b.on))
+    setPicked(added[0]?.id ?? null)
+    if (sound && added[0]) player.sound(stem, added[0].p)
   }
+  const barOf = (at: number) => Math.floor(at / barTicks(grid))
+  const pass = (run: Run) => run.bars * barTicks(grid)
+  const all = (run: Run, edit: Edit) => Array.from({ length: run.times }, (_, i) => edit(i * pass(run))).flat()
+  /** Changes the notes at a printed position. In a repeat it first asks, once, which passes to change. */
+  const change = (at: number, edit: Edit, sound = true) => {
+    const run = runAt(runs, barOf(at))
+    if (!run) commit(edit(0), sound)
+    else if (everywhere.includes(nameOf(run))) commit(all(run, edit), sound)
+    else {
+      setWhich(0)
+      setAsking({ run, edit, sound })
+    }
+  }
+  /** The same note in another pass of its repeat. */
+  const copyOf = (n: Note, shift: number) => (shift ? chords.find((c) => c.at === chordOf(n)!.at + shift)!.notes.find((o) => o.p === n.p)! : n)
+  /** A note may not leave or enter a printed repeat: it would then have to change in some passes only. */
+  const crosses = (from: number, at: number) => runAt(runs, barOf(from)) !== runAt(runs, barOf(at)) || foldBar(runs, barOf(at)) !== barOf(at)
+
   const add = (at: number, p: number) => {
-    const id = Math.max(-1, ...notes!.map((n) => n.id)) + 1
-    const next = { ...placed(at, p, drums ? 0 : length), id }
-    if (!drums) Object.assign(next, { off: Math.max(next.on + 0.03, tickTime(grid, at + length)), exact: true })
+    const fresh = (shift: number): Note => {
+      const next = placed(at + shift, p, drums ? 0 : length)
+      return drums ? next : { ...next, off: Math.max(next.on + 0.03, tickTime(grid, at + shift + length)), exact: true }
+    }
+    const next = fresh(0)
     if (reason(next)) return setPicked(shown!.find((n) => n.p === p && around(next).visible.includes(n))?.id ?? null)
-    place(next)
+    change(at, (shift) => [{ next: fresh(shift) }])
   }
-  const setPitch = (p: number) => note && p !== note.p && place({ ...note, p, low: false }, note)
+  const setPitch = (n: Note, p: number) => {
+    if (p !== n.p) change(chordOf(n)!.at, (shift) => [{ old: copyOf(n, shift), next: { ...copyOf(n, shift), p, low: false } }])
+  }
   const move = (by: number) => {
     if (!note) return
     const p = Math.min(108, Math.max(21, note.p + by))
-    if (!reason({ ...note, p }, note)) setPitch(p)
+    if (!reason({ ...note, p }, note)) setPitch(note, p)
   }
   /** The note after a move: it keeps its length, and its exact time when only the pitch changed. */
-  const moved = (n: Note, at: number, p: number): Note => {
+  const moved = (n: Note, at: number, p: number, like = n): Note => {
     const same = { ...n, p, low: p === n.p && n.low }
     if (at === chordOf(n)?.at) return same
-    let lasts = tickAt(grid, n.off) - tickAt(grid, n.on)
+    let lasts = tickAt(grid, like.off) - tickAt(grid, like.on)
     const third = Math.round(lasts) === THIRD || Math.round(lasts) === 2 * THIRD
     const triplet = at % SIXTEENTH !== 0 || (!!n.triplet && third && snap === THIRD)
     if (n.triplet && !triplet && third) lasts = Math.round(lasts) * 1.5
@@ -138,19 +195,18 @@ export function NotesView({ studio }: { studio: Studio }) {
     return { ...same, on, off: drums ? on + 0.1 : Math.max(on + 0.03, tickTime(grid, at + lasts)), triplet }
   }
   const find = (id: number) => shown!.find((n) => n.id === id)!
+  const refuse = (n: Note, at: number, p: number) => (crosses(chordOf(n)!.at, at) ? text.acrossRepeat : reason(moved(n, at, p), n))
+  const relocate = (n: Note, at: number, p: number) =>
+    change(chordOf(n)!.at, (shift) => [{ old: copyOf(n, shift), next: moved(copyOf(n, shift), at + shift, p, n) }])
   const nudge = (by: 1 | -1) => {
     if (!note || !chord) return
     const at = by > 0 ? (Math.floor(chord.at / snap) + 1) * snap : (Math.ceil(chord.at / snap) - 1) * snap
     if (at < grid.firstBar * barTicks(grid) || at >= (grid.lastBar + 1) * barTicks(grid)) return
-    const next = moved(note, at, note.p)
-    if (!reason(next, note)) place(next, note)
+    if (!refuse(note, at, note.p)) relocate(note, at, note.p)
   }
   const remove = () => {
     if (!note) return
-    const { hidden, twins } = around(note, note)
-    const gone = new Set([note, ...hidden, ...twins].map((n) => n.id))
-    studio.editNotes(stem, notes!.filter((n) => !gone.has(n.id)))
-    setPicked(null)
+    change(chordOf(note)!.at, (shift) => [{ old: copyOf(note, shift) }])
     setMenu(null)
   }
   const undo = () => {
@@ -161,9 +217,12 @@ export function NotesView({ studio }: { studio: Studio }) {
     setLength(value)
     if (!note || !chord) return
     // A chord has one length on the staff, so all its notes change together.
-    const off = tickTime(grid, chord.at + value)
     const triplet = chord.at % SIXTEENTH !== 0 || value % SIXTEENTH !== 0
-    studio.editNotes(stem, notes!.map((n) => (chord.notes.includes(n) ? { ...n, off: Math.max(n.on + 0.03, off), exact: true, triplet } : n)))
+    const together = [note, ...chord.notes.filter((n) => n !== note)]
+    change(chord.at, (shift) => together.map((n) => {
+      const old = copyOf(n, shift)
+      return { old, next: { ...old, off: Math.max(old.on + 0.03, tickTime(grid, chord.at + shift + value)), exact: true, triplet } }
+    }), false)
   }
 
   /** Opens the ring of drums for a new hit, or for one that is there. The drum nearest to the click comes first, if it can be used. */
@@ -186,12 +245,13 @@ export function NotesView({ studio }: { studio: Studio }) {
       setPicked(null)
       openMenu(x, y, at, p)
     },
-    onMove: (id, at, p) => place(moved(find(id), at, p), find(id)),
-    reason: (id, at, p) => reason(moved(find(id), at, p), find(id)),
+    onMove: (id, at, p) => relocate(find(id), at, p),
+    reason: (id, at, p) => refuse(find(id), at, p),
   }
   const addAtPlayhead = (e: React.MouseEvent) => {
     const last = (grid.lastBar + 1) * barTicks(grid) - snap
-    const at = Math.max(grid.firstBar * barTicks(grid), Math.min(last, snapTick(tickAt(grid, player.time), snap, tripletsIn(shown!, grid))))
+    const now = Math.max(grid.firstBar * barTicks(grid), Math.min(last, snapTick(tickAt(grid, player.time), snap, tripletsIn(shown!, grid))))
+    const at = now + (foldBar(runs, barOf(now)) - barOf(now)) * barTicks(grid)
     if (!drums) {
       const pitches = shown!.map((n) => n.p).sort((a, b) => a - b)
       return add(at, note?.p ?? pitches[pitches.length >> 1] ?? 60)
@@ -211,7 +271,7 @@ export function NotesView({ studio }: { studio: Studio }) {
       else if (note && e.code === "ArrowRight") nudge(1)
       else if (note && e.code === "ArrowLeft") nudge(-1)
       else if (note && drums && e.code === "Enter" && !target.closest("button,a")) {
-        const r = document.querySelector(`[id^="n${note.id}-"] .notehead`)?.getBoundingClientRect()
+        const r = document.querySelector(`.editable [id^="n${note.id}-"] .notehead`)?.getBoundingClientRect()
         if (r) openMenu(r.left + r.width / 2, r.top + r.height / 2, 0, note.p, note)
       } else if (note && (e.code === "Delete" || e.code === "Backspace")) remove()
       else if (e.code === "Escape") setPicked(null)
@@ -232,6 +292,7 @@ export function NotesView({ studio }: { studio: Studio }) {
   const sources: [Source, string][] = [["recording", text.recording], ["notes", text.notesOnly], ["both", text.both]]
   const low = notes.filter((n) => n.low).length
   const lasts = chord ? chord.length : length
+  const barsOf = (run: Run, first: number, count: number) => text.bars(grid.label(run.from + first * run.bars), grid.label(run.from + (first + count) * run.bars - 1))
   const hit = menu?.id === undefined ? undefined : find(menu.id)
   return (
     <>
@@ -256,7 +317,7 @@ export function NotesView({ studio }: { studio: Studio }) {
             disabled={!note}
             placeholder={text.drum}
             value={note ? String(note.p) : ""}
-            onChange={(value) => value && setPitch(Number(value))}
+            onChange={(value) => note && value && setPitch(note, Number(value))}
             options={DRUMS.map((d) => ({ value: String(d.midi), label: text.drums[d.midi], disabled: !!note && !!reason({ ...note, p: d.midi }, note) }))}
           />
         ) : (
@@ -274,12 +335,44 @@ export function NotesView({ studio }: { studio: Studio }) {
         {note?.low && <Button variant="secondary" size="lg" onClick={() => studio.editNotes(stem, notes.map((n) => (n === note ? { ...n, low: false } : n)))}>{text.noteOk}</Button>}
         <Button variant="secondary" size="lg" disabled={!note} onClick={remove} title="Delete">{drums ? text.removeHit : text.remove}</Button>
         <Button variant="secondary" size="lg" disabled={!studio.canUndo(stem)} onClick={undo} title="Cmd/Ctrl+Z">{text.undo}</Button>
+        <Switch on={compact.on} onClick={() => setCompact({ ...compact, on: !compact.on })}><RepeatIcon /> {text.compact}</Switch>
         <p className="w-full text-sm text-muted-foreground">
           {drums && `${text.experimental}. `}{text.draft}{low > 0 && `, ${text.unsure(low)}`}. {drums ? text.selectHitHint : text.selectHint} <span className="hidden any-pointer-coarse:inline">{text.touchHint} </span>{snap === THIRD && text.tripletHint} <span role="status">{studio.saving ? text.saving : text.saved}</span>
         </p>
+        {compact.on && <p className="w-full text-sm">{runs.length ? text.compactHint(grid.lastBar - grid.firstBar + 1, score.printed.length) : similar.length ? text.compactNone : text.compactNothing}</p>}
       </Tools>
+      {compact.on && (
+        <SimilarBars
+          studio={studio} score={score} list={similar}
+          onKeep={(x, keep) => {
+            studio.editNotes(stem, merge(notes, shown!, x, keep, grid, drums))
+            setPicked(null)
+          }}
+          onLeave={(x) => setCompact({ ...compact, left: [...compact.left, `${x.from}.${x.bars}`] })}
+        />
+      )}
       {drums && <DrumRules studio={studio} />}
-      <Sheet studio={studio} stem={stem} scale={45} editor={editor} />
+      <Sheet studio={studio} stem={stem} scale={45} compact={compact.on} editor={editor} />
+      <Dialog open={!!asking} onOpenChange={() => setAsking(null)} title={text.repeatTitle} description={asking ? text.repeatHint(asking.run.times, barsOf(asking.run, 0, asking.run.times)) : undefined}>
+        {asking && (
+          <>
+            <Button size="lg" onClick={() => {
+              setEverywhere([...everywhere, nameOf(asking.run)])
+              commit(all(asking.run, asking.edit), asking.sound)
+              setAsking(null)
+            }}>{text.repeatAll(asking.run.times)}</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="lg" variant="secondary" className="flex-1" onClick={() => {
+                commit(asking.edit(which * pass(asking.run)), asking.sound)
+                setAsking(null)
+              }}>{text.repeatOne}</Button>
+              <Choice label={text.repeatWhich} className="flex-1" value={String(which)} onChange={(value) => setWhich(Number(value))}
+                options={Array.from({ length: asking.run.times }, (_, i) => ({ value: String(i), label: barsOf(asking.run, i, 1) }))} />
+            </div>
+            <Button size="lg" variant="ghost" onClick={() => setAsking(null)}>{text.cancel}</Button>
+          </>
+        )}
+      </Dialog>
       {menu && (
         <DrumMenu
           key={`${menu.x},${menu.y}`}
@@ -288,7 +381,7 @@ export function NotesView({ studio }: { studio: Studio }) {
           onChoose={(p) => {
             setMenu(null)
             if (!hit) add(menu.at, p)
-            else if (p !== hit.p) place({ ...hit, p }, hit)
+            else if (p !== hit.p) setPitch(hit, p)
             else player.sound(stem, p)
           }}
           onRemove={hit && remove}
