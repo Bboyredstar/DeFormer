@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Spinner } from "@/components/ui/spinner"
 import { drumAtStep, drumStep } from "@/lib/drums"
 import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch, type Rest } from "@/lib/score"
+import { measure } from "@/lib/engraving"
 import { headAt, nearestBar, stepAtY, stepHeight, tickAtX, xAtTick, yAtStep, type Bar, type Head } from "@/lib/staff"
 import { stemLabel } from "@/lib/stems"
 import { barTicks, lengthName, snapTick, tickAt, tickTime, tripletsIn } from "@/lib/steps"
@@ -58,41 +59,6 @@ type Ghost = { x: number; y: number; size: number; at: number; p: number; reason
 
 /** The highlight starts just above the bar number, clear of the title. */
 const bandTop = (b: Bar) => Math.max(b.top, b.staffTop - 44)
-
-/** Reads back where the engraver put bars and notes, relative to the drawing. */
-function measure(box: HTMLElement, marks: { id: string; at: number }[], printed: number[], size: number): Bar[] {
-  const origin = box.getBoundingClientRect()
-  const stops = new Map<number, { at: number; x: number }[]>()
-  for (const { id, at } of marks) {
-    const element = box.querySelector(`[id="${id}"]`)
-    if (!element) continue
-    const bar = Math.floor(at / size)
-    const list = stops.get(bar) ?? []
-    if (!element.classList.contains("mRest")) {
-      const r = (element.querySelector(".notehead") ?? element).getBoundingClientRect()
-      list.push({ at, x: r.left + r.width / 2 - origin.left })
-    }
-    stops.set(bar, list)
-  }
-  return [...box.querySelectorAll("g.measure")].map((element, i) => {
-    const lines = [...element.querySelectorAll("g.staff > path")].slice(0, 5).map((p) => p.getBoundingClientRect())
-    const system = element.closest("g.system")!.getBoundingClientRect()
-    const [top, bottom] = [lines[0], lines[4]]
-    const bar = printed[i]
-    const list = stops.get(bar) ?? []
-    const left = top.left - origin.left
-    const right = top.right - origin.left
-    if (!list.length || list[0].at > bar * size) list.unshift({ at: bar * size, x: left + 12 })
-    list.push({ at: (bar + 1) * size, x: right })
-    return {
-      left, right, stops: list,
-      top: Math.min(system.top, top.top - 24) - origin.top,
-      bottom: Math.max(system.bottom, bottom.bottom + 24) - origin.top,
-      staffTop: top.top + top.height / 2 - origin.top,
-      staffBottom: bottom.top + bottom.height / 2 - origin.top,
-    }
-  })
-}
 
 function findHeads(box: HTMLElement): Head[] {
   const origin = box.getBoundingClientRect()

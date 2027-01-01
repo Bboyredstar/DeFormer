@@ -64,8 +64,9 @@ def unsure(wav, rate, on, off, pitch, name):
 
 
 # Dettato often writes one hit under two neighbouring General MIDI numbers (42 and 44, 38 and 40).
-KIT = {35: 36, 37: 38, 39: 38, 40: 38, 44: 42, 53: 51, 59: 51, 52: 49, 55: 49, 57: 49, 48: 50, 45: 47, 41: 43}
-KIT.update({n: n for n in (36, 38, 42, 46, 51, 49, 50, 47, 43)})
+# A pedal hi-hat (44) stays one only where no other hi-hat sounds at the same time, see hits().
+KIT = {35: 36, 37: 38, 39: 38, 40: 38, 53: 51, 59: 51, 52: 49, 55: 49, 57: 49, 48: 50, 45: 47, 41: 43}
+KIT.update({n: n for n in (36, 38, 42, 44, 46, 51, 49, 50, 47, 43)})
 
 
 def ringing(wav, rate, times):
@@ -88,6 +89,8 @@ def ringing(wav, rate, times):
 def hits(tracks, wav, rate):
     """Every hit with its strength and, for hi-hats, how it rings. The drum rules in the browser use both."""
     found = sorted((float(on), KIT[int(p)], float(v)) for t in tracks if t.is_drum for on, _, p, v in t.notes if int(p) in KIT)
+    stick = [on for on, drum, _ in found if drum in (42, 46)]
+    found = [h for h in found if h[1] != 44 or not any(abs(h[0] - on) <= 0.045 for on in stick)]
     last, out = {}, []
     for on, drum, strength in found:
         if on - last.get(drum, -1) > 0.045:

@@ -149,10 +149,25 @@ function numberLinks(links: Link[], chords: Chord[], shown: (at: number) => bool
     })
 }
 
+/** Kick and pedal hi-hat. They are written as a voice of their own, with stems down. */
+export const isFoot = (p: number) => p === 36 || p === 44
+
+/** The hits of one voice, each written up to the next hit of that voice, but never across a beat. */
+function voiceOf(chords: Chord[], mine: (p: number) => boolean, group: number): Chord[] {
+  const own = chords.flatMap((c) => {
+    const notes = c.notes.filter((n) => mine(n.p))
+    return notes.length ? [{ ...c, notes }] : []
+  })
+  return own.map((c, i) => {
+    const most = Math.min((own[i + 1]?.at ?? Infinity) - c.at, group - (((c.at % group) + group) % group))
+    return { ...c, length: most === 15 ? 12 : most }
+  })
+}
+
 type Printed = { at: number; length: number; chord: Chord | null; start: boolean; stop: boolean; id: string }
 
-export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number; runs?: Run[]; only?: { from: number; bars: number }; links?: Link[]; screen?: boolean }) {
-  const { clef, fifths, runs = [], only, links = [], screen } = info
+export function musicXml(chords: Chord[], grid: Grid, info: { title: string; part: string; credit?: string; clef: Clef; fifths: number; runs?: Run[]; only?: { from: number; bars: number }; links?: Link[]; screen?: boolean; strip?: { clef: boolean } }) {
+  const { clef, fifths, runs = [], only, links = [], screen, strip } = info
   const printed = printedBars(runs, grid.firstBar, grid.lastBar).filter((bar) => !only || (bar >= only.from && bar < only.from + only.bars))
   const drums = clef.sign === "percussion"
   const size = barTicks(grid)
@@ -160,126 +175,136 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
   const [beats, type] = grid.meter.split("/")
   // A start or an end off the sixteenth grid can only be a third of a quarter.
   const triplets = new Set(chords.flatMap((c) => [c.at, c.at + c.length]).filter((at) => at % SIXTEENTH).map(quarterOf))
-  const marks: Mark[] = []
+  /** One mark for each position: a note, or a rest where nothing sounds. */
+  const marks = new Map<number, Mark & { rest: boolean }>()
   const rests: Rest[] = []
+  const group = compound ? 18 : QUARTER
+  const voices = drums ? [voiceOf(chords, (p) => !isFoot(p), group), voiceOf(chords, isFoot, group)] : [chords]
   const joins = numberLinks(links, chords, (at) => printed.includes(Math.floor(at / size)))
   const bars: string[] = []
   for (const bar of printed) {
     const from = bar * size
-    const items: Printed[] = []
-    let at = from
-    const put = (to: number, chord: Chord | null) => {
-      for (const length of values(at - from, to - at, size, compound, (inBar) => triplets.has(quarterOf(from + inBar)))) {
-        const id = chord ? `n${chord.notes[0].id}-${at - chord.at}` : `r${at - from}-${bar + 1}`
-        items.push({ at, length, chord, id, start: !!chord && at + length < chord.at + chord.length, stop: !!chord && at > chord.at })
-        marks.push({ id, at })
-        if (!chord) rests.push({ id, at, length })
-        at += length
-      }
-    }
-    for (const chord of chords) {
-      const a = Math.max(from, chord.at)
-      const b = Math.min(from + size, chord.at + chord.length)
-      if (b <= a) continue
-      if (a > at) put(a, null)
-      put(b, chord)
-    }
-    if (at < from + size) put(from + size, null)
-
-    // Beams join eighths and sixteenths inside one beat.
-    const group = compound ? 18 : QUARTER
-    const beams = items.map(() => ["", ""])
-    for (let i = 0; i < items.length; ) {
-      let j = i
-      const key = Math.floor((items[i].at - from) / group)
-      while (j < items.length && items[j].chord && items[j].length < QUARTER && items[j].length !== 8 && Math.floor((items[j].at - from) / group) === key) j++
-      if (j - i > 1) {
-        for (let k = i; k < j; k++) {
-          beams[k][0] = k === i ? "begin" : k === j - 1 ? "end" : "continue"
-          if (items[k].length > SIXTEENTH) continue
-          const before = k > i && items[k - 1].length === SIXTEENTH
-          const after = k < j - 1 && items[k + 1].length === SIXTEENTH
-          beams[k][1] = before && after ? "continue" : after ? "begin" : before ? "end" : k > i ? "backward hook" : "forward hook"
+    const sounding = voices.map((voice) => voice.some((c) => c.at < from + size && c.at + c.length > from))
+    /** One voice of this bar. Rests are printed only in the voice that leads: the hands, or the feet when they play alone. */
+    const write = (own: Chord[], number: number) => {
+      const quiet = number !== (sounding[0] || !sounding[1] ? 0 : 1)
+      const stem = drums ? `<stem>${number ? "down" : "up"}</stem>` : ""
+      const items: Printed[] = []
+      let at = from
+      const put = (to: number, chord: Chord | null) => {
+        for (const length of values(at - from, to - at, size, compound, (inBar) => triplets.has(quarterOf(from + inBar)))) {
+          const id = chord ? `n${chord.notes[0].id}-${at - chord.at}` : `${number ? "q" : "r"}${at - from}-${bar + 1}`
+          items.push({ at, length, chord, id, start: !!chord && at + length < chord.at + chord.length, stop: !!chord && at > chord.at })
+          if (chord ? marks.get(at)?.rest !== false : !quiet && !marks.has(at)) marks.set(at, { id, at, rest: !chord })
+          if (!chord && !quiet) rests.push({ id, at, length })
+          at += length
         }
       }
-      i = Math.max(j, i + 1)
-    }
-
-    const seen = new Map<number, number>()
-    const body = items.map((item, i) => {
-      const [name, dot] = TYPES[item.length]
-      const third = inTriplet(item.length)
-      const change = third ? "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>" : ""
-      const tuplet = !third ? "" : item.at % QUARTER === 0 ? '<tuplet type="start" bracket="yes"/>' : (item.at + item.length) % QUARTER === 0 ? '<tuplet type="stop"/>' : ""
-      const signs = (extra: string) => (extra ? `<notations>${extra}</notations>` : "")
-      const tail = `<duration>${item.length}</duration>`
-      const shape = `<voice>1</voice><type>${name}</type>${dot ? "<dot/>" : ""}`
-      if (!item.chord) {
-        const whole = item.length === size
-        return `<note id="${item.id}"><rest${whole ? ' measure="yes"' : ""}/>${tail}${whole ? "<voice>1</voice>" : shape + change + signs(tuplet)}</note>`
+      for (const chord of own) {
+        const a = Math.max(from, chord.at)
+        const b = Math.min(from + size, chord.at + chord.length)
+        if (b <= a) continue
+        if (a > at) put(a, null)
+        put(b, chord)
       }
-      const first = !item.stop
-      const { notes } = item.chord
-      // Grace strokes are small notes in front of the hit; several drums end on the same one.
-      const most = first ? Math.max(...notes.map(graces)) : 0
-      const small = Array.from({ length: most }, (_, i) => {
-        const beam = most > 1 ? [1, 2].map((l) => `<beam number="${l}">${i === 0 ? "begin" : i === most - 1 ? "end" : "continue"}</beam>`).join("") : ""
-        return notes.filter((n) => graces(n) >= most - i).map((n, k) => {
-          const drum = drumOf(n.p)
-          return `<note id="g${n.id}-${i}"><grace${most === 1 ? ' slash="yes"' : ""}/>${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
-            `<instrument id="P1-I${drum.midi}"/><voice>1</voice><type>${most === 1 ? "eighth" : "16th"}</type><stem>up</stem>${drum.head ? `<notehead>${drum.head}</notehead>` : ""}${k ? "" : beam}</note>`
-        }).join("")
-      }).join("")
-      // Accents, dots and tremolo strokes belong to the whole chord.
-      const flags = item.length >= QUARTER || item.length === 8 ? 0 : item.length > SIXTEENTH ? 1 : 2
-      const any = (mark: "accent" | "staccato" | "roll") => notes.some((n) => has(n, mark))
-      const played =
-        (any("roll") ? `<ornaments><tremolo type="single">${3 - flags}</tremolo></ornaments>` : "") +
-        (first && (any("accent") || any("staccato")) ? `<articulations>${any("accent") ? "<accent/>" : ""}${any("staccato") ? "<staccato/>" : ""}</articulations>` : "")
-      const letters: string[] = []
-      const joinsOf = (id: number) => joins.map((l) => {
-        const [starts, stops] = [l.a === id && (l.kind === "slide" ? !item.start : first), l.b === id && first]
-        if (!starts && !stops) return ""
-        const kind = starts ? "start" : "stop"
-        if (l.kind === "slide") return `<slide type="${kind}" number="${l.number}" line-type="solid"/>`
-        const slur = `<slur type="${kind}" number="${l.number}"/>`
-        if (l.kind === "slur") return slur
-        const [tag, letter] = l.kind === "hammer" ? ["hammer-on", "H"] : ["pull-off", "P"]
-        if (starts) letters.push(letter)
-        return `${slur}<technical><${tag} type="${kind}" number="${l.number}">${starts ? letter : ""}</${tag}></technical>`
-      }).join("")
-      const written = notes
-        .map((n, k) => {
-          if (drums) {
-            const drum = drumOf(n.p)
-            return (
-              `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
-              `${tail}<instrument id="P1-I${drum.midi}"/>${shape}${change}<stem>up</stem>${drum.head || has(n, "ghost") ? `<notehead${has(n, "ghost") ? ' parentheses="yes"' : ""}>${drum.head ?? "normal"}</notehead>` : ""}` +
-              `${k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("") + signs(tuplet + played)}</note>`
-            )
+      if (at < from + size) put(from + size, null)
+
+      // Beams join eighths and sixteenths inside one beat.
+      const beams = items.map(() => ["", ""])
+      for (let i = 0; i < items.length; ) {
+        let j = i
+        const key = Math.floor((items[i].at - from) / group)
+        while (j < items.length && items[j].chord && items[j].length < QUARTER && items[j].length !== 8 && Math.floor((items[j].at - from) / group) === key) j++
+        if (j - i > 1) {
+          for (let k = i; k < j; k++) {
+            beams[k][0] = k === i ? "begin" : k === j - 1 ? "end" : "continue"
+            if (items[k].length > SIXTEENTH) continue
+            const before = k > i && items[k - 1].length === SIXTEENTH
+            const after = k < j - 1 && items[k + 1].length === SIXTEENTH
+            beams[k][1] = before && after ? "continue" : after ? "begin" : before ? "end" : k > i ? "backward hook" : "forward hook"
           }
-          const { step, alter, octave } = spell(n.p, fifths)
-          const line = octave * 7 + step
-          const sign = item.stop || (seen.get(line) ?? keyAlter(step, fifths)) === alter ? "" : ["flat", "natural", "sharp"][alter + 1]
-          seen.set(line, alter)
-          const tie = (tag: string) => `${item.stop ? `<${tag} type="stop"/>` : ""}${item.start ? `<${tag} type="start"/>` : ""}`
-          return (
-            `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<pitch><step>${"CDEFGAB"[step]}</step>` +
-            `${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>${tail}${tie("tie")}${shape}` +
-            `${sign ? `<accidental>${sign}</accidental>` : ""}${change}` +
-            (k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")) +
-            `${signs(tie("tied") + joinsOf(n.id) + (k ? "" : tuplet + played))}</note>`
-          )
-        })
-        .join("")
-      // The engraver on the screen leaves these letters out; other programs write them from <technical>.
-      const above = screen && letters.length ? `<direction placement="above"><direction-type><words font-style="normal">${letters[0]}</words></direction-type></direction>` : ""
-      return above + small + written
-    })
+        }
+        i = Math.max(j, i + 1)
+      }
+
+      const seen = new Map<number, number>()
+      const body = items.map((item, i) => {
+        const [name, dot] = TYPES[item.length]
+        const third = inTriplet(item.length)
+        const change = third ? "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>" : ""
+        const tuplet = !third ? "" : item.at % QUARTER === 0 ? '<tuplet type="start" bracket="yes"/>' : (item.at + item.length) % QUARTER === 0 ? '<tuplet type="stop"/>' : ""
+        const signs = (extra: string) => (extra ? `<notations>${extra}</notations>` : "")
+        const tail = `<duration>${item.length}</duration>`
+        const shape = `<voice>${number + 1}</voice><type>${name}</type>${dot ? "<dot/>" : ""}`
+        if (!item.chord) {
+          const whole = item.length === size
+          return `<note id="${item.id}"${quiet ? ' print-object="no"' : ""}><rest${whole ? ' measure="yes"' : ""}/>${tail}${whole ? `<voice>${number + 1}</voice>` : shape + change + signs(tuplet)}</note>`
+        }
+        const first = !item.stop
+        const { notes } = item.chord
+        // Grace strokes are small notes in front of the hit; several drums end on the same one.
+        const most = first ? Math.max(...notes.map(graces)) : 0
+        const small = Array.from({ length: most }, (_, i) => {
+          const beam = most > 1 ? [1, 2].map((l) => `<beam number="${l}">${i === 0 ? "begin" : i === most - 1 ? "end" : "continue"}</beam>`).join("") : ""
+          return notes.filter((n) => graces(n) >= most - i).map((n, k) => {
+            const drum = drumOf(n.p)
+            return `<note id="g${n.id}-${i}"><grace${most === 1 ? ' slash="yes"' : ""}/>${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
+              `<instrument id="P1-I${drum.midi}"/><voice>${number + 1}</voice><type>${most === 1 ? "eighth" : "16th"}</type>${stem}${drum.head ? `<notehead>${drum.head}</notehead>` : ""}${k ? "" : beam}</note>`
+          }).join("")
+        }).join("")
+        // Accents, dots and tremolo strokes belong to the whole chord.
+        const flags = item.length >= QUARTER || item.length === 8 ? 0 : item.length > SIXTEENTH ? 1 : 2
+        const any = (mark: "accent" | "staccato" | "roll") => notes.some((n) => has(n, mark))
+        const played =
+          (any("roll") ? `<ornaments><tremolo type="single">${3 - flags}</tremolo></ornaments>` : "") +
+          (first && (any("accent") || any("staccato")) ? `<articulations>${any("accent") ? "<accent/>" : ""}${any("staccato") ? "<staccato/>" : ""}</articulations>` : "")
+        const letters: string[] = []
+        const joinsOf = (id: number) => joins.map((l) => {
+          const [starts, stops] = [l.a === id && (l.kind === "slide" ? !item.start : first), l.b === id && first]
+          if (!starts && !stops) return ""
+          const kind = starts ? "start" : "stop"
+          if (l.kind === "slide") return `<slide type="${kind}" number="${l.number}" line-type="solid"/>`
+          const slur = `<slur type="${kind}" number="${l.number}"/>`
+          if (l.kind === "slur") return slur
+          const [tag, letter] = l.kind === "hammer" ? ["hammer-on", "H"] : ["pull-off", "P"]
+          if (starts) letters.push(letter)
+          return `${slur}<technical><${tag} type="${kind}" number="${l.number}">${starts ? letter : ""}</${tag}></technical>`
+        }).join("")
+        const written = notes
+          .map((n, k) => {
+            if (drums) {
+              const drum = drumOf(n.p)
+              return (
+                `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>` +
+                `${tail}<instrument id="P1-I${drum.midi}"/>${shape}${change}${stem}${drum.head || has(n, "ghost") ? `<notehead${has(n, "ghost") ? ' parentheses="yes"' : ""}>${drum.head ?? "normal"}</notehead>` : ""}` +
+                `${k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("") + signs(tuplet + played)}</note>`
+              )
+            }
+            const { step, alter, octave } = spell(n.p, fifths)
+            const line = octave * 7 + step
+            const sign = item.stop || (seen.get(line) ?? keyAlter(step, fifths)) === alter ? "" : ["flat", "natural", "sharp"][alter + 1]
+            seen.set(line, alter)
+            const tie = (tag: string) => `${item.stop ? `<${tag} type="stop"/>` : ""}${item.start ? `<${tag} type="start"/>` : ""}`
+            return (
+              `<note id="n${n.id}-${item.at - item.chord!.at}">${k ? "<chord/>" : ""}<pitch><step>${"CDEFGAB"[step]}</step>` +
+              `${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>${tail}${tie("tie")}${shape}` +
+              `${sign ? `<accidental>${sign}</accidental>` : ""}${change}` +
+              (k ? "" : beams[i].map((b, l) => (b ? `<beam number="${l + 1}">${b}</beam>` : "")).join("")) +
+              `${signs(tie("tied") + joinsOf(n.id) + (k ? "" : tuplet + played))}</note>`
+            )
+          })
+          .join("")
+        // The engraver on the screen leaves these letters out; other programs write them from <technical>.
+        const above = screen && letters.length ? `<direction placement="above"><direction-type><words font-style="normal">${letters[0]}</words></direction-type></direction>` : ""
+        return above + small + written
+      })
+      return body.join("")
+    }
+    const body = write(voices[0], 0) + (sounding[1] ? `<backup><duration>${size}</duration></backup>${write(voices[1], 1)}` : "")
     const head =
       bar === printed[0]
-        ? `<attributes><divisions>${QUARTER}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
-          `<clef><sign>${clef.sign}</sign><line>${clef.line}</line>${clef.octave ? `<clef-octave-change>${clef.octave}</clef-octave-change>` : ""}</clef></attributes>` +
+        ? `<attributes><divisions>${QUARTER}</divisions><key><fifths>${fifths}</fifths></key><time${strip ? ' print-object="no"' : ""}><beats>${beats}</beats><beat-type>${type}</beat-type></time>` +
+          `<clef${strip && !strip.clef ? ' print-object="no"' : ""}><sign>${clef.sign}</sign><line>${clef.line}</line>${clef.octave ? `<clef-octave-change>${clef.octave}</clef-octave-change>` : ""}</clef></attributes>` +
           (only ? "" : `<direction placement="above"><direction-type><metronome><beat-unit>${compound ? "eighth" : "quarter"}</beat-unit><per-minute>${Math.round(grid.bpm)}</per-minute></metronome></direction-type><sound tempo="${(grid.bpm * grid.unit) / 4}"/></direction>`)
         : ""
     // The first pass is printed between repeat signs; later bars keep their real numbers.
@@ -291,7 +316,7 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     const closes = run && bar === run.from + run.bars - 1
       ? `<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${run.times}"/></barline>`
       : bar === grid.lastBar && !only ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>' : ""
-    bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${opens}${body.join("")}${closes}</measure>`)
+    bars.push(`<measure number="${grid.label(bar)}"${bar < 0 ? ' implicit="yes"' : ""}>${head}${opens}${body}${closes}</measure>`)
   }
   const kit = drums
     ? DRUMS.map((d) => `<score-instrument id="P1-I${d.midi}"><instrument-name>${escape(text.drums[d.midi])}</instrument-name></score-instrument>`).join("") +
@@ -302,7 +327,7 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     `<score-partwise version="4.0"><work><work-title>${escape(info.title)}</work-title></work>` +
     `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>` +
     `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name>${kit}</score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
-  return { xml, marks, rests, printed }
+  return { xml, marks: [...marks.values()].sort((a, b) => a.at - b.at), rests, printed }
 }
 
 /** MIDI file whose tempo follows the grid, so bars line up in any DAW. */

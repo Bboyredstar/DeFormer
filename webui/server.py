@@ -21,11 +21,13 @@ import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, model_validator
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from deformer import Separator, load_model, read_audio, write_audio
 from lean import make_lean
+from strip_video import VideoError, make_video
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKPOINT = Path(os.environ.get("DEFORMER_CKPT", ROOT / "checkpoints" / "deformer_s.pt"))
@@ -83,7 +85,27 @@ def peaks(wav, rate):
     return [round(float(part.max()), 3) if len(part) else 0.0 for part in np.array_split(mono, count)]
 
 
+def describe(name, wav, rate):
+    rms = float(wav.pow(2).mean().sqrt())
+    return {"name": name, "db": round(20 * math.log10(rms + 1e-9), 1), "peaks": peaks(wav, rate)}
+
+
+def process_drums(job):
+    """A recording of drums alone: nothing to separate, the whole recording is the drum stem."""
+    folder = JOBS_DIR / job["id"]
+    wav, rate = decode(next(folder.glob("source*")))
+    wav = wav[:2]
+    if wav.shape[-1] < rate // 10:
+        raise ValueError("The recording is empty")
+    if wav.shape[0] == 1:
+        wav = wav.repeat(2, 1)
+    write_audio(folder / "drums.flac", wav, rate, "PCM_24")
+    job.update(duration=wav.shape[-1] / rate, rate=rate, stems=[describe("drums", wav, rate)])
+
+
 def get_separator():
+    if not CHECKPOINT.exists():
+        raise ValueError("The model that splits songs is not installed. Recordings of drums alone work without it.")
     if torch.cuda.is_available():
         return Separator(load_model(CHECKPOINT, "cuda"))
     if torch.backends.mps.is_available():
@@ -129,8 +151,7 @@ def process(job, separator):
     job["stems"] = []
     for name, stem in stems.items():
         write_audio(folder / f"{name}.flac", stem, rate, "PCM_24")
-        rms = float(stem.pow(2).mean().sqrt())
-        job["stems"].append({"name": name, "db": round(20 * math.log10(rms + 1e-9), 1), "peaks": peaks(stem, rate)})
+        job["stems"].append(describe(name, stem, rate))
 
 
 def run_task(job, task):
@@ -138,7 +159,7 @@ def run_task(job, task):
     folder, (kind, _, stem) = JOBS_DIR / job["id"], task.partition(":")
     target = folder / (f"notes-{stem}.json" if stem else "rhythm.json")
     fresh = target.with_suffix(".new")
-    source = folder / f"{stem or 'mix'}.flac"
+    source = folder / f"{stem or ('drums' if job.get('kind') == 'drums' else 'mix')}.flac"
     command = [NOTES_HOME / ".venv" / "bin" / "python", Path(__file__).parent / "notes_tool.py", kind, source, fresh, stem]
     if stem:
         command.append(job.get("sensitivity", {}).get(stem, "normal"))
@@ -180,11 +201,16 @@ def worker():
             continue
         job["status"] = "running"
         try:
-            separator = separator or get_separator()
-            process(job, separator)
+            if job.get("kind") == "drums":
+                process_drums(job)
+            else:
+                separator = separator or get_separator()
+                process(job, separator)
             job["status"] = "done"
             if NOTES_HOME.exists():
                 request_task(job, "rhythm")
+                if job.get("kind") == "drums":
+                    request_task(job, "notes:drums")
         except Cancelled:
             job["status"] = "cancelled"
         except ValueError as e:
@@ -219,7 +245,7 @@ def get_job(job_id: str):
 
 @app.post("/api/jobs")
 def create_job(file: UploadFile = File(...), start: float = Form(0, ge=0), length: float = Form(0, ge=0),
-               overlap: float = Form(0.25, ge=0, le=0.75), rights: bool = Form(False)):
+               overlap: float = Form(0.25, ge=0, le=0.75), rights: bool = Form(False), kind: Literal["song", "drums"] = Form("song")):
     if not rights:
         raise HTTPException(400, "Confirm that you are allowed to process this song")
     job_id, name = uuid.uuid4().hex, Path(file.filename or "song").name
@@ -227,7 +253,7 @@ def create_job(file: UploadFile = File(...), start: float = Form(0, ge=0), lengt
     folder.mkdir(parents=True)
     with open(folder / f"source{Path(name).suffix}", "wb") as out:
         shutil.copyfileobj(file.file, out)
-    job = {"id": job_id, "name": name, "created": time.time(), "status": "queued", "start": start,
+    job = {"id": job_id, "name": name, "created": time.time(), "status": "queued", "kind": kind, "start": start,
            "length": length, "overlap": overlap, "done": 0, "windows": 0,
            "rights": {"accepted": time.time(), "version": RIGHTS_VERSION}}
     jobs[job_id] = job
@@ -571,11 +597,58 @@ def download(job_id: str, name: str):
     return FileResponse(folder / f"{name}.flac", filename=f"{title} - {name}.flac")
 
 
+class StripPage(BaseModel):
+    """start: when the page appears. stops: where the cursor is, as [second, pixel], in order."""
+    start: float
+    stops: list[tuple[float, float]] = Field(min_length=1, max_length=5000)
+
+    @model_validator(mode="after")
+    def in_order(self):
+        if any(b[0] < a[0] for a, b in zip(self.stops, self.stops[1:])):
+            raise ValueError("The stops of a page must be in order")
+        return self
+
+
+class StripPlan(BaseModel):
+    shape: Literal["16:9", "9:16"]
+    fps: Literal[25, 30, 50, 60] = 25
+    pages: list[StripPage] = Field(min_length=1, max_length=900)
+
+
+@app.post("/api/jobs/{job_id}/video")
+def strip_video(job_id: str, plan: str = Form(), pages: list[UploadFile] = File()):
+    """The drum notes as a video: the browser sends the drawn pages and the way of the cursor."""
+    job = find(job_id)
+    stem_of(job, "drums")
+    try:
+        plan = StripPlan.model_validate_json(plan)
+    except ValidationError as e:
+        raise HTTPException(422, e.errors(include_url=False, include_context=False, include_input=False))
+    if len(pages) != len(plan.pages):
+        raise HTTPException(422, "Every page needs a picture")
+    folder = Path(tempfile.mkdtemp(prefix="strip-"))
+    try:
+        pictures = []
+        for i, page in enumerate(pages):
+            pictures.append(folder / f"{i}.png")
+            with open(pictures[-1], "wb") as out:
+                shutil.copyfileobj(page.file, out)
+        make_video(pictures, [p.model_dump() for p in plan.pages], JOBS_DIR / job_id / "drums.flac", job["duration"], plan.shape, plan.fps, folder / "strip.mp4")
+    except VideoError as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(500, str(e))
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    name = f"{Path(job['name']).stem} - {plan.shape.replace(':', 'x')}.mp4"
+    return FileResponse(folder / "strip.mp4", filename=name, media_type="video/mp4", background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
+
+
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))
 
 if __name__ == "__main__":
     if not CHECKPOINT.exists():
-        raise SystemExit(f"Model file not found: {CHECKPOINT}")
+        print(f"Model file not found: {CHECKPOINT}. Songs cannot be split, recordings of drums work.", flush=True)
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     load_jobs()
     threading.Thread(target=worker, daemon=True).start()

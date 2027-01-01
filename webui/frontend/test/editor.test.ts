@@ -99,8 +99,10 @@ test("every bar adds up, whatever is on the grid", () => {
     for (const drums of [false, true]) {
       const { xml } = musicXml(quantize(notes, grid, drums), grid, drums ? { ...info, clef: chooseClef("drums", []) } : info)
       for (const measure of xml.match(/<measure[\s\S]*?<\/measure>/g)!) {
-        const parts = measure.match(/<note [\s\S]*?<\/note>/g)!.filter((n) => !n.includes("<chord/>"))
-        assert.equal(parts.reduce((sum, n) => sum + Number(/<duration>(\d+)/.exec(n)![1]), 0), 48)
+        for (const voice of measure.split("<backup>")) {
+          const parts = voice.match(/<note [\s\S]*?<\/note>/g)!.filter((n) => !n.includes("<chord/>"))
+          assert.equal(parts.reduce((sum, n) => sum + Number(/<duration>(\d+)/.exec(n)![1]), 0), 48)
+        }
         assert.ok(!measure.includes("undefined"))
         assert.equal(measure.match(/tuplet type="start"/g)?.length, measure.match(/tuplet type="stop"/g)?.length)
       }
