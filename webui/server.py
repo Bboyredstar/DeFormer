@@ -408,8 +408,11 @@ def put_rules(job_id: str, name: str, rules: StemRules):
 
 
 class DrumSettings(BaseModel):
-    """Which playability rules are on, and the hits the user brought back."""
+    """What a drummer can play, as the user set it, and the hits the user brought back. See drum-rules.ts."""
     rules: dict[Literal["repeat", "hat", "pedal", "hands"], bool]
+    sticks: int = Field(2, ge=1, le=4)
+    apart: list[tuple[int, int]] = Field([(49, 42)], max_length=100)
+    absent: list[int] = Field([], max_length=20)
     keep: list[int] = Field([], max_length=20000)
 
 

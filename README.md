@@ -14,7 +14,7 @@
 - **Video with notes.** Exports the drum notes as an MP4 strip with a cursor that follows the recording, to lay over a clip in a video editor: 4 bars for 16:9 (3840 × 520) or 2 bars for 9:16 (2160 × 616). It has the sound of the recording, so it can be lined up by ear.
 - **Stems.** Splits a song into drums, bass, vocals, piano, acoustic and electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings. Mute, solo, volume and pan for each.
 - **Sheet music.** Writes the notes of a stem, drums included, and lets you correct them on the staff: drag, add, delete, change lengths and rests, add flams, rolls, slurs, slides and more.
-- **Rules.** Drum rules hide what a drummer could not play. You can add rules of your own for each song and stem, preview the result, and go back to earlier versions.
+- **Rules.** Drum rules hide what a drummer could not play; you set which drums never sound together, how many hits the hands can make at once, and which drums a recording does not have. You can add rules of your own for each song and stem, preview the result, and go back to earlier versions.
 - **Practice.** The sheet follows the music. Slow the song down and loop the bars you are learning.
 - **Metronome.** Follows the beat found in the song. Tempo, meter and the first beat can be corrected.
 - **Export.** Mix (with or without the metronome), stems, metronome, PDF, MIDI and MusicXML.

@@ -41,7 +41,7 @@ test("the staff shrinks only when the notes would leave the strip", () => {
   assert.ok(staff < shape.staff && top - 3 * staff >= 0 && top + 3 * staff <= shape.height)
 })
 
-const { rules } = ALL_RULES
+const rules = ALL_RULES
 test("the pedal goes on every beat of the chosen bars that can take it", () => {
   const shown = [hit(0, 48, 36), hit(1, 60, 42), hit(2, 72, 44), hit(3, 84, 51)]
   const added = pedalOnBeats(shown, grid, 1, 1, rules, 10)

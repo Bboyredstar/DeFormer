@@ -121,13 +121,13 @@ test("hammer-ons and pull-offs are for bass and guitar only", () => {
   assert.deepEqual(linkable("drums"), [])
 })
 
-const { rules } = ALL_RULES
+const rules = ALL_RULES
 test("a flam or a roll takes both hands, the feet stay free", () => {
   assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], rules), "hands")
   assert.equal(conflict({ p: 42 }, [{ p: 38, marks: ["roll"] }], rules), "hands")
   assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 36 }], rules), null)
   assert.equal(conflict({ p: 38, marks: ["accent"] }, [{ p: 42 }], rules), null)
-  assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], { ...rules, hands: false }), null)
+  assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], { ...rules, rules: { ...rules.rules, hands: false } }), null)
 })
 test("the rules never hide a hit the user marked, nor its small notes", () => {
   const raw = [note(1, 0, 3, 38), note(2, 3, 3, 38), note(3, 12, 3, 38)]

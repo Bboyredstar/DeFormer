@@ -150,8 +150,8 @@ export function NotesView({ studio }: { studio: Studio }) {
   }
   const reason = (n: Note, without?: Note) => {
     const others = around(n, without).visible
-    const why = drums ? conflict(n, others, studio.drums.settings.rules) : others.some((o) => o.p === n.p) ? "same" : null
-    return why && { same: text.taken, hands: text.tooMany, hat: text.hatTaken, pedal: text.hatTaken, repeat: text.taken }[why]
+    const why = drums ? conflict(n, others, studio.drums.settings) : others.some((o) => o.p === n.p) ? "same" : null
+    return why && { same: text.taken, hands: text.tooMany, hat: text.hatTaken, pedal: text.hatTaken, apart: text.notTogether, repeat: text.taken }[why]
   }
 
   const hear = (n: Note) => player.sound(stem, perform([n], [], grid, stem))
@@ -238,7 +238,7 @@ export function NotesView({ studio }: { studio: Studio }) {
   const addPedal = () => {
     // "The whole recording" means from the first hit to the last, not the silence around them.
     const [from, to] = pedal ?? (chords.length ? [barOf(chords[0].at), barOf(chords.at(-1)!.at)] : [grid.firstBar, grid.lastBar])
-    const added = pedalOnBeats(shown!, grid, from, to, studio.drums.settings.rules, studio.nextId(stem))
+    const added = pedalOnBeats(shown!, grid, from, to, studio.drums.settings, studio.nextId(stem))
     if (added.length) studio.editNotes(stem, [...notes!, ...added].sort((a, b) => a.on - b.on))
     setPicked(null)
     setPedal(undefined)
