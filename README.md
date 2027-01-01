@@ -27,7 +27,7 @@
 
 - Tested only on one Mac: Apple M1 Pro, 16 GB, in Chrome.
 - Separation is slow there: about 34 seconds for each window. A 30-second clip has 10 windows and takes about 6 minutes; a song of three and a half minutes takes about 40 minutes at the default overlap, longer at a higher one.
-- Video export and the mode for drum recordings were checked with made-up notes on Linux, not yet with a real recording or on a Mac.
+- The mode for drum recordings and the video export were tried on that Mac with one real recording of 59 seconds. How accurate its notes are has not been measured.
 - The notes are a draft. The models miss notes, add wrong ones and mix up drums; expect to correct them. Drum notes are experimental. Flams are not detected, only added by hand.
 - One user on one computer. There are no accounts, and the server listens only on `127.0.0.1`.
 - Use songs that you have the right to process.
@@ -90,6 +90,8 @@ cd ..
 ```bash
 NOTES_HOME="$PWD/notes-trial" .venv/bin/python webui/server.py
 ```
+
+Or put an icon on the desktop once: `webui/make_mac_app.sh`. A double click on it starts the program on port 7861 and opens it in the browser; quitting Stemroom in the Dock stops it. If you move this folder, make the icon again.
 
 Open <http://localhost:7860> and add a song. Songs, stems and notes stay in `data/webui/` on your computer.
 
