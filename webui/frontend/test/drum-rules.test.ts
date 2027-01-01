@@ -93,3 +93,8 @@ test("settings from an earlier version get the newer parts", () => {
   const old = complete({ rules: { ...ALL_RULES.rules, hat: false }, keep: [3] })
   assert.deepEqual(old, { ...ALL_RULES, rules: { ...ALL_RULES.rules, hat: false }, keep: [3] })
 })
+test("the user's pair decides before the hi-hat rule does", () => {
+  const settings: DrumSettings = { ...ALL_RULES, apart: [[CRASH, CLOSED], [CLOSED, OPEN]] }
+  assert.deepEqual(run([[1, CLOSED, 50], [1, OPEN, 100]], settings), { kept: [CLOSED], hidden: [[OPEN, "apart"]] })
+  assert.deepEqual(run([[1, CRASH, 90], [1, CLOSED, 100], [1, OPEN, 50]]), { kept: [CRASH, OPEN], hidden: [[CLOSED, "apart"]] })
+})

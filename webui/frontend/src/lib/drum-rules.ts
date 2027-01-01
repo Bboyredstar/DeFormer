@@ -88,6 +88,11 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, sticks,
   }
   for (const step of steps.values()) {
     const find = (p: number) => step.find((n) => n.p === p && !hidden.has(n.id))
+    // The pairs are the user's choice, so they come before the rules that choose by loudness.
+    for (const [stays, goes] of apart) {
+      const [a, b] = [find(stays), find(goes)]
+      if (a && b && a !== b) settle(b, a, "apart")
+    }
     if (rules.hat) {
       const [closed, open] = [find(CLOSED), find(OPEN)]
       if (closed && open) {
@@ -106,10 +111,6 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, sticks,
     if (rules.pedal) {
       const [pedal, open] = [find(PEDAL), find(OPEN)]
       if (pedal && open) settle(pedal, open, "pedal")
-    }
-    for (const [stays, goes] of apart) {
-      const [a, b] = [find(stays), find(goes)]
-      if (a && b && a !== b) settle(b, a, "apart")
     }
     if (rules.hands) {
       let hands = step.filter((n) => HANDS.includes(n.p) && !hidden.has(n.id))
