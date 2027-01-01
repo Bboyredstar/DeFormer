@@ -86,14 +86,60 @@ def ringing(wav, rate, times):
     return dict(zip(times, out))
 
 
-def hits(tracks, wav, rate):
+TOGETHER = 0.045      # seconds: hits closer than this are one stroke of both hands, or one drum written twice
+HAT_MARGIN = 12       # dB a hi-hat may be quieter than the usual hi-hat of the recording and still count
+ENOUGH = 4            # hits needed before the recording is trusted to show how a drum sounds
+
+
+def brightness(wav, rate, times):
+    """Level in dB between 12 and 18 kHz at each hit, where a hi-hat sounds and a kick, a snare and toms hardly do."""
+    size = int(0.045 * rate)
+    window, freq = np.hanning(size), np.fft.rfftfreq(size, 1 / rate)
+    band = (freq >= 12000) & (freq < 18000)
+    out = {}
+    for t in times:
+        start = max(0, int((t - 0.003) * rate))
+        frame = wav[start:start + size]
+        frame = np.pad(frame, (0, size - len(frame)))
+        out[t] = float(10 * np.log10((abs(np.fft.rfft(frame * window)) ** 2)[band].sum() + 1e-9))
+    return out
+
+
+def check_hats(found, maybe, wav, rate):
+    """Compare every hi-hat that falls together with another drum with the hi-hats that sound alone in the same recording.
+
+    The model often adds a hi-hat to a kick or a snare that sounds without one, and misses a real one there. `found` and `maybe`
+    are lists of (time, drum, strength); `maybe` holds the hits the model was less sure of. Returns the corrected `found`.
+    """
+    hats = (42, 46)
+    others = [h for h in found if h[1] not in (42, 44, 46)]
+    partners = lambda t: {d for on, d, _ in others if abs(on - t) <= TOGETHER}  # noqa: E731
+    level = brightness(wav, rate, {h[0] for h in found + maybe})
+    alone = [level[on] for on, drum, _ in found if drum in hats and not partners(on)]
+    if len(alone) < ENOUGH:
+        return found
+    least = float(np.median(alone)) - HAT_MARGIN
+    kept = [h for h in found if h[1] not in hats or not partners(h[0]) or level[h[0]] >= least]
+    # A hi-hat is added only next to drums that are dark on their own here; a bright snare would pass for a hi-hat.
+    dark = {d for d in {h[1] for h in others} if sum(h[1] == d and level[h[0]] < least for h in others) >= ENOUGH}
+    for on, drum, strength in maybe:
+        with_it = partners(on)
+        if (drum in hats and with_it and with_it <= dark and level[on] >= least
+                and not any(d in (42, 44, 46) and abs(t - on) <= TOGETHER for t, d, _ in kept)):
+            kept.append((on, drum, strength))
+    return sorted(kept)
+
+
+def hits(found, wav, rate, maybe=()):
     """Every hit with its strength and, for hi-hats, how it rings. The drum rules in the browser use both."""
-    found = sorted((float(on), KIT[int(p)], float(v)) for t in tracks if t.is_drum for on, _, p, v in t.notes if int(p) in KIT)
+    in_kit = lambda heard: sorted((float(on), KIT[int(p)], float(v)) for on, p, v in heard if int(p) in KIT)  # noqa: E731
+    found = in_kit(found)
     stick = [on for on, drum, _ in found if drum in (42, 46)]
-    found = [h for h in found if h[1] != 44 or not any(abs(h[0] - on) <= 0.045 for on in stick)]
+    found = [h for h in found if h[1] != 44 or not any(abs(h[0] - on) <= TOGETHER for on in stick)]
+    found = check_hats(found, in_kit(maybe), wav, rate)
     last, out = {}, []
     for on, drum, strength in found:
-        if on - last.get(drum, -1) > 0.045:
+        if on - last.get(drum, -1) > TOGETHER:
             out.append({"on": round(on, 3), "off": round(on + 0.1, 3), "p": drum, "v": round(strength)})
             last[drum] = on
     ring = ringing(wav, rate, sorted({h["on"] for h in out if h["p"] in (42, 44, 46)}))
@@ -108,16 +154,41 @@ def hits(tracks, wav, rate):
 SENSITIVITY = {"less": (0.7, 0.55, 0.75), "normal": None, "more": (0.3, 0.3, 0.5)}
 
 
+MAYBE = 0.3      # how sure the model has to be of a hi-hat that the sound of the recording confirms
+
+
+def drum_notes(path, sensitivity):
+    """Only the drum model runs: the other models of Dettato look for pitched notes and take most of the time."""
+    from dettato import audio
+    from dettato.drums import MIN_SOURCE_RATE, DrumTranscriber
+    source = audio.load(path)
+    if source.rate < MIN_SOURCE_RATE:
+        return []
+    model, sound = DrumTranscriber.from_pretrained(device()), source.at(44100)
+
+    def heard(threshold=None):
+        if threshold is not None:
+            model.th_kit = threshold
+        return [(h["onset"], h["pitch"], max(1, min(127, round(h["velocity"] * 127)))) for h in model.transcribe(sound)]
+
+    found = heard(SENSITIVITY[sensitivity] and SENSITIVITY[sensitivity][0])
+    maybe = heard(MAYBE) if sensitivity == "normal" else []
+    wav, rate = sf.read(path, dtype="float32", always_2d=True)
+    return hits(found, wav.mean(1), rate, maybe)
+
+
 def notes(path, name, sensitivity="normal"):
+    if name == "drums":
+        return {"notes": [{"id": i, **n} for i, n in enumerate(drum_notes(path, sensitivity))], "sensitivity": sensitivity}
     from dettato import Dettato
     model = Dettato.from_pretrained(device())
     if SENSITIVITY[sensitivity]:
-        model.drums.th_kit, model.repairer.keep_th, model.repairer.insert_th = SENSITIVITY[sensitivity]
+        _, model.repairer.keep_th, model.repairer.insert_th = SENSITIVITY[sensitivity]
     result = model.transcribe(path)
     wav, rate = sf.read(path, dtype="float32", always_2d=True)
     wav = wav.mean(1)
-    out = hits(result.tracks, wav, rate) if name == "drums" else []
-    for track in [] if name == "drums" else result.tracks:
+    out = []
+    for track in result.tracks:
         if track.is_drum:
             continue
         for on, off, pitch, strength in track.notes:
