@@ -22,10 +22,6 @@ separate process. `NOTES_HOME` points to a folder (default: `../notes-trial`) wi
 
 Without this folder, splitting and playback still work.
 
-For drums only Dettato's drum model runs. It often hears a hi-hat in a kick or a snare that sounds alone, and misses a real one there,
-so `check_hats` compares such hi-hats with the ones that sound alone in the same recording, between 12 and 18 kHz. A recording
-with fewer than four hi-hats on their own is left as the model heard it.
-
 ## Interface
 
 The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the build goes to `static/`:
