@@ -298,17 +298,20 @@ export function NotesView({ studio }: { studio: Studio }) {
     snap, picked, also, rest: rest?.id ?? null,
     onRest: drums ? undefined : (r) => { setPicked(null); setRest(r) },
     onLength: drums ? undefined : resize,
-    onNote: (id, { x, y }, extend) => {
+    onNote: (id, extend) => {
       if (!drums && note && (extend || joining)) {
         setAlso(id === picked ? null : id)
         return setJoining(false)
       }
       setPicked(id)
-      const n = find(id)
-      if (drums) openMenu(x, y, 0, n.p, n)
-      else hear(n)
+      if (!drums && !player.playing) hear(find(id))
     },
-    onEmpty: ({ at, p, x, y }) => {
+    onEmpty: () => setPicked(null),
+    onHoldNote: drums ? (id, { x, y }) => {
+      setPicked(id)
+      openMenu(x, y, 0, find(id).p, find(id))
+    } : undefined,
+    onHold: ({ at, p, x, y }) => {
       if (!drums) return add(at, p)
       setPicked(null)
       openMenu(x, y, at, p)
