@@ -21,16 +21,61 @@ function smooth(beats: number[]) {
   })
 }
 
-/** Bars found by the model can be doubled or broken into 1-2 beats. One regular pattern that explains most of them repairs both. */
-function findBars(beats: number[], downbeats: number[], sizes: number[]) {
+const LONG = 8 // beats of silence after which the count of bars starts anew
+
+/** How long a beat lasts around beat i; the middle value, so that a pause or a stray beat does not count. */
+function stepAt(beats: number[], i: number) {
+  const steps = beats.slice(Math.max(0, i - 8), i + 9).map((t, k, part) => t - part[k - 1]).slice(1).sort((a, b) => a - b)
+  return steps[steps.length >> 1]
+}
+
+/** The model finds no beats in a pause, and sometimes one too many: the grid needs every beat once.
+ *  parts: where the music begins, at first and after each long pause, and how many beats that pause has. */
+function fill(found: number[]) {
+  const beats = [found[0]]
+  const parts = [{ from: 0, pause: 0 }]
+  found.forEach((t, i) => {
+    const last = beats[beats.length - 1]
+    const step = stepAt(found, i)
+    if (i === 0 || t - last < 0.6 * step) return
+    const count = Math.max(1, Math.round((t - last) / step))
+    for (let k = 1; k <= count; k++) beats.push(last + ((t - last) * k) / count)
+    if (count > LONG) parts.push({ from: beats.length - 1, pause: count })
+  })
+  return { beats, parts }
+}
+
+/** Which of `size` beats the bars begin on, by most of the marks. */
+function bestPhase(marks: number[], size: number) {
+  const hits = Array.from({ length: size }, (_, phase) => marks.filter((m) => mod(m - phase, size) === 0).length)
+  const most = Math.max(...hits)
+  return { phase: hits.indexOf(most), hits: most, clear: most > 2 && hits.filter((h) => h === most).length === 1 }
+}
+
+/** Bars found by the model can be doubled or broken into 1-2 beats. One regular pattern that explains most of them repairs both.
+ *  Nobody counts the beats of a long silence exactly, so there some are added or left out until the bars after it fit. */
+function findBars({ beats, parts }: ReturnType<typeof fill>, downbeats: number[], sizes: number[]) {
   const marks = downbeats.map((d) => beats.reduce((best, b, i) => (Math.abs(b - d) < Math.abs(beats[best] - d) ? i : best), 0))
-  let found = { size: sizes[0], phase: marks[0] ?? 0, hits: -1 }
-  for (const size of sizes)
-    for (let phase = 0; phase < size; phase++) {
-      const hits = marks.filter((m) => mod(m - phase, size) === 0).length
-      if (hits > found.hits) found = { size, phase, hits }
+  const marksIn = parts.map(({ from }, i) => marks.filter((m) => m >= from && m < (parts[i + 1]?.from ?? beats.length)))
+  const hits = (size: number) => marksIn.reduce((sum, part) => sum + bestPhase(part, size).hits, 0)
+  const size = sizes.reduce((best, s) => (hits(s) > hits(best) ? s : best))
+  const own = marksIn.map((part) => bestPhase(part, size))
+  const first = own.findIndex((o) => o.clear)
+  const { phase } = first < 0 ? bestPhase(marks, size) : own[first]
+  const out: number[] = []
+  let added = 0
+  parts.forEach(({ from, pause }, i) => {
+    if (pause) {
+      const wrong = i > first && own[i].clear ? mod(phase - own[i].phase - added, size) : 0
+      const more = wrong > size / 2 ? wrong - size : wrong
+      const last = out[out.length - 1]
+      for (let k = 1; k < pause + more; k++) out.push(last + ((beats[from] - last) * k) / (pause + more))
+      added += more
     }
-  return found
+    const next = parts[i + 1]
+    out.push(...beats.slice(from, next ? next.from - next.pause + 1 : undefined))
+  })
+  return { size, phase, beats: out }
 }
 
 /** The one time grid shared by the metronome, the ruler, the loop and the sheet music. Beat 0 is the first beat of bar 1. */
@@ -47,12 +92,12 @@ export class Grid {
   constructor(detected: Detected | null, settings: RhythmSettings, duration: number) {
     this.known = !!detected && detected.beats.length > 3
     this.duration = duration
-    let beats = this.known ? smooth(detected!.beats) : [0, 0.5, 1, 1.5]
     const wanted = settings.meter
-    const bars = findBars(beats, this.known ? detected!.downbeats : [0], wanted ? [beatsIn(wanted)] : [4, 3])
+    const bars = findBars(fill(this.known ? detected!.beats : [0, 0.5, 1, 1.5]), this.known ? detected!.downbeats : [0], wanted ? [beatsIn(wanted)] : [4, 3])
     this.meter = wanted ?? (bars.size === 3 ? "3/4" : "4/4")
     this.perBar = bars.size
     this.unit = this.meter === "6/8" ? 2 : 4
+    let beats = this.known ? smooth(bars.beats) : bars.beats
     let zero = bars.phase
     if (settings.bpm) {
       const anchor = beats[Math.min(zero, beats.length - 1)]

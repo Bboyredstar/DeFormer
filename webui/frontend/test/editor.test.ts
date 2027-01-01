@@ -59,17 +59,17 @@ test("every pitch in the key and every drum comes back from its line", () => {
 })
 
 test("drums that cannot join a step are refused with the rule", () => {
-  const { rules } = ALL_RULES
+  const rules = ALL_RULES
   assert.equal(conflict(hit(38), [38].map(hit), rules), "same")
   assert.equal(conflict(hit(46), [42, 36].map(hit), rules), "hat")
   assert.equal(conflict(hit(42), [44].map(hit), rules), "hat")
   assert.equal(conflict(hit(44), [46].map(hit), rules), "pedal")
-  assert.equal(conflict(hit(49), [38, 42].map(hit), rules), "hands")
+  assert.equal(conflict(hit(51), [38, 42].map(hit), rules), "hands")
   assert.equal(conflict(hit(36), [38, 42].map(hit), rules), null)
   assert.equal(conflict(hit(44), [38, 51].map(hit), rules), null)
 })
 test("a rule that is off refuses nothing, but a drum is never written twice", () => {
-  const off = { hat: false, pedal: false, hands: false, repeat: false }
+  const off = { ...ALL_RULES, rules: { hat: false, pedal: false, hands: false, repeat: false }, apart: [] }
   assert.equal(conflict(hit(46), [42].map(hit), off), null)
   assert.equal(conflict(hit(49), [38, 42].map(hit), off), null)
   assert.equal(conflict(hit(38), [38].map(hit), off), "same")

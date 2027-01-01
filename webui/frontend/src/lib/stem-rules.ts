@@ -12,7 +12,8 @@ import { barTicks, SIXTEENTH, snapTick, stepper, THIRD, tickAt, tickTime } from 
  */
 export type StemRule = { id: number; kind: Kind; on: boolean; bars: [number, number] | null; a: number | null; b: number | null; how: string | null }
 export type Kind = "voice" | "apart" | "gap" | "range" | "key" | "single" | "chord" | "shortest" | "snap"
-export const DRUM_KINDS: Kind[] = ["voice", "apart", "gap"]
+/** "apart" is not offered any more, because the drum rules have it too; recordings that use it keep it. */
+export const DRUM_KINDS: Kind[] = ["voice", "gap"]
 export const PITCH_KINDS: Kind[] = ["range", "key", "single", "chord", "shortest", "snap"]
 export const SCALES: Record<string, number[]> = {
   major: [0, 2, 4, 5, 7, 9, 11],
