@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Spinner } from "@/components/ui/spinner"
 import { drumAtStep, drumStep } from "@/lib/drums"
 import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch, type Rest } from "@/lib/score"
+import { titleOf } from "@/lib/format"
 import { measure } from "@/lib/engraving"
 import { headAt, nearestBar, stepAtY, stepHeight, tickAtX, xAtTick, yAtStep, type Bar, type Head } from "@/lib/staff"
 import { stemLabel } from "@/lib/stems"
@@ -23,7 +24,7 @@ export function makeScore(studio: Pick<Studio, "shown" | "grid" | "job" | "docs"
   const runs = compact ? findRuns(chords, studio.grid.firstBar, studio.grid.lastBar, barTicks(studio.grid), links) : []
   const { credit, name } = studio.job
   const line = credit && `${credit.artist}, ${credit.license}`
-  return { chords, clef, fifths, runs, links, ...musicXml(chords, studio.grid, { title: name, part: stemLabel(stem), credit: line, clef, fifths, runs, links, screen }) }
+  return { chords, clef, fifths, runs, links, ...musicXml(chords, studio.grid, { title: titleOf(name), part: stemLabel(stem), credit: line, clef, fifths, runs, links, screen }) }
 }
 
 /** A place on the staff the user pointed at: position in ticks, pitch or drum, and the point in the window. */

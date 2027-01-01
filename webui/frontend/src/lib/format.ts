@@ -15,6 +15,9 @@ export const parseClock = (value: string) => {
   return match ? (match[3] ? Number(match[3]) : Number(match[1]) * 60 + Number(match[2])) : null
 }
 
+/** The name of a file without what says its type. */
+export const titleOf = (name: string) => name.replace(/\.(mp3|m4a|aac|wav|flac|ogg|aiff?)$/i, "")
+
 /** The model works on 4 s windows; this is how many a fragment needs. */
 export const windowCount = (length: number, overlap: number) =>
   length <= 4 ? 1 : 1 + Math.ceil((length - 4) / (4 * (1 - overlap)))

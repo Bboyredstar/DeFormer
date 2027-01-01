@@ -37,8 +37,6 @@ export function measure(box: HTMLElement, marks: { id: string; at: number }[], p
   })
 }
 
-const STAFF = 72 // assumed height of the staff for the first try; the real one is measured
-
 /** One strip page as a picture of exactly the size of the strip, and where the cursor passes on it. */
 export type Drawn = Page & { picture: Blob }
 
@@ -47,6 +45,7 @@ type Engraved = { svg: SVGSVGElement; width: number; height: number; bars: Bar[]
 function place(box: HTMLElement, markup: string, marks: { id: string; at: number }[], printed: number[], size: number): Engraved {
   box.innerHTML = markup
   const svg = box.querySelector("svg")!
+  svg.querySelectorAll(".mNum").forEach((e) => e.remove())
   const [, , width, height] = svg.getAttribute("viewBox")!.split(" ").map(Number)
   svg.setAttribute("width", String(width))
   svg.setAttribute("height", String(height))
@@ -87,21 +86,21 @@ export async function drawStrip(pages: { from: number; bars: number }[], shape: 
   document.body.append(box)
   try {
     const scores = pages.map(score)
+    const room = (page: { bars: number }) => ((shape.right - shape.left) * page.bars) / shape.bars
     let staff = shape.staff
-    let unit = STAFF
+    let unit = 0
+    // The fullest page decides how large the notes can be on all of them.
+    for (const [i, { xml, marks, printed }] of scores.entries()) {
+      const { bars } = place(box, await drawLine(xml), marks, printed, size)
+      unit = bars[0].staffBottom - bars[0].staffTop
+      staff = Math.min(staff, (room(pages[i]) / bars.at(-1)!.right) * unit)
+    }
     let engraved: Engraved[] = []
-    // A smaller staff leaves more room for the notes, which can change what sticks out; it settles within a few rounds.
-    for (let round = 0; round < 6; round++) {
-      const width = ((shape.right - shape.left) / staff) * unit
+    for (let round = 0; round < 8; round++) {
       engraved = []
-      for (const [i, { xml, marks, printed }] of scores.entries()) engraved.push(place(box, await drawLine(xml, (width * pages[i].bars) / shape.bars), marks, printed, size))
-      const real = engraved[0].bars[0].staffBottom - engraved[0].bars[0].staffTop
-      if (Math.abs(real / unit - 1) > 0.01) {
-        unit = real
-        continue
-      }
-      const wide = Math.max(...engraved.map((e, i) => e.bars.at(-1)!.right / ((width * pages[i].bars) / shape.bars)))
-      const fits = Math.min(fitStaff(shape, engraved).staff, wide > 1.005 ? staff / wide : staff)
+      for (const [i, { xml, marks, printed }] of scores.entries()) engraved.push(place(box, await drawLine(xml, (room(pages[i]) / staff) * unit), marks, printed, size))
+      const wrapped = engraved.some((e) => e.svg.querySelectorAll("g.system").length > 1)
+      const fits = wrapped ? staff * 0.97 : fitStaff(shape, engraved).staff
       if (fits >= staff * 0.995) break
       staff = fits
     }

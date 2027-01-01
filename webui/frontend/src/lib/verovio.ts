@@ -26,10 +26,10 @@ export async function drawPages(xml: string) {
   return Array.from({ length: tk.getPageCount() }, (_, i) => tk.renderToSVG(i + 1))
 }
 
-/** One line of music without margins or bar numbers, `width` wide in the engraver's own units. */
-export async function drawLine(xml: string, width: number) {
+/** Music without margins. With a width (in the engraver's own units) the bars are spread to fill it; if they do not fit, a second line follows. Without one it is a single line of its natural width. */
+export async function drawLine(xml: string, width?: number) {
   const tk = await load()
-  tk.setOptions({ ...COMMON, mnumInterval: 0, pageMarginLeft: 0, pageMarginRight: 0, pageMarginTop: 100, pageMarginBottom: 100, scale: 100, breaks: "none", minLastJustification: 0, pageWidth: Math.round(width), pageHeight: 60000, adjustPageHeight: true, svgViewBox: true })
+  tk.setOptions({ ...COMMON, mnumInterval: 0, pageMarginLeft: 0, pageMarginRight: 0, pageMarginTop: 100, pageMarginBottom: 100, scale: 100, breaks: width ? "auto" : "none", minLastJustification: 0, pageWidth: Math.round(width ?? 2100), pageHeight: 60000, adjustPageHeight: true, svgViewBox: true })
   tk.loadData(xml)
   const svg = tk.renderToSVG(1)
   tk.resetOptions()

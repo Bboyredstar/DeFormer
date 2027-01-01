@@ -31,6 +31,11 @@ The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the bu
     npm run dev      # while server.py is running
     npm run build
 
-All interface text is in `frontend/src/lib/text.ts`.
+All interface text is in `frontend/src/lib/text.ru.ts` and `text.en.ts`.
+
+## Video with notes
+
+The browser engraves the pages and measures where each step stands (`lib/strip.ts`, `lib/engraving.ts`). `strip_video.py` draws the
+cursor over them and runs FFmpeg. The sizes of the strip are in both places.
 
 `static/` is committed so that the app runs without Node.js. Rebuild it together with the source.

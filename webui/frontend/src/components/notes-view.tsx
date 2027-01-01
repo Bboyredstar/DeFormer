@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { RepeatIcon } from "lucide-react"
 
+import { BarRange } from "@/components/bar-range"
 import { Choice, Switch, Tools } from "@/components/controls"
 import { DrumMenu } from "@/components/drum-menu"
 import { NewNotes } from "@/components/new-notes"
@@ -17,6 +18,7 @@ import { DRUMS, drumStep } from "@/lib/drums"
 import { DRUM_MARKS, fits, has, linkable, perform, PITCH_MARKS, toggleLink, toggleMark } from "@/lib/marks"
 import { holdLengths, merge } from "@/lib/merge"
 import type { Source } from "@/lib/mix"
+import { pedalOnBeats } from "@/lib/pedal"
 import { findSimilar, foldBar, runAt, type Run } from "@/lib/repeats"
 import { chooseClef, type Chord, type Rest } from "@/lib/score"
 import { canNotate, stemLabel } from "@/lib/stems"
@@ -97,6 +99,8 @@ export function NotesView({ studio }: { studio: Studio }) {
     return text.snaps[saved] && !(saved === THIRD && grid.unit === 2) ? saved : SIXTEENTH
   })
   const [menu, setMenu] = useState<Menu | null>(null)
+  /** The bars that get a pedal hi-hat on every beat: null is all of them, undefined means the dialog is closed. */
+  const [pedal, setPedal] = useState<[number, number] | null>()
   const [rulesOpen, setRulesOpen] = useState(false)
   const [preview, setPreview] = useState<"rules" | "take" | null>(null)
   const drums = stem === "drums"
@@ -230,6 +234,14 @@ export function NotesView({ studio }: { studio: Studio }) {
     if (!note) return
     change(chordOf(note)!.at, (shift) => [{ old: copyOf(note, shift) }])
     setMenu(null)
+  }
+  const addPedal = () => {
+    // "The whole recording" means from the first hit to the last, not the silence around them.
+    const [from, to] = pedal ?? (chords.length ? [barOf(chords[0].at), barOf(chords.at(-1)!.at)] : [grid.firstBar, grid.lastBar])
+    const added = pedalOnBeats(shown!, grid, from, to, studio.drums.settings.rules, studio.nextId(stem))
+    if (added.length) studio.editNotes(stem, [...notes!, ...added].sort((a, b) => a.on - b.on))
+    setPicked(null)
+    setPedal(undefined)
   }
   const undo = () => {
     studio.undo(stem)
@@ -405,6 +417,7 @@ export function NotesView({ studio }: { studio: Studio }) {
           {(drums ? DRUM_MARKS : PITCH_MARKS).map((mark) => (
             <Switch key={mark} size="default" on={!!note && has(note, mark)} disabled={!note || !!markReason(mark)} title={markReason(mark) ?? text.markHints[mark]} onClick={() => setMark(mark)}>{text.marks[mark]}</Switch>
           ))}
+          {drums && <Button variant="secondary" className="ml-3" disabled={!grid.known} onClick={() => setPedal(null)}>{text.pedal}</Button>}
           {!drums && (
             <>
               <Switch size="default" className="ml-3" on={joining} disabled={!note} title="Shift + ← →" onClick={() => setJoining(!joining)}>{text.twoNotes}</Switch>
@@ -450,6 +463,13 @@ export function NotesView({ studio }: { studio: Studio }) {
             <Button size="lg" variant="ghost" onClick={() => setAsking(null)}>{text.cancel}</Button>
           </>
         )}
+      </Dialog>
+      <Dialog open={pedal !== undefined} onOpenChange={() => setPedal(undefined)} title={text.pedalTitle} description={text.pedalHint}>
+        <BarRange studio={studio} bars={pedal ?? null} onChange={setPedal} />
+        <div className="flex gap-2">
+          <Button size="lg" onClick={addPedal}>{text.pedalAdd}</Button>
+          <Button size="lg" variant="secondary" onClick={() => setPedal(undefined)}>{text.cancel}</Button>
+        </div>
       </Dialog>
       {menu && (
         <DrumMenu

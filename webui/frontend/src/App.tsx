@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { api, getJson, type Job } from "@/lib/api"
 import type { Tab } from "@/lib/studio"
-import { text } from "@/lib/text"
+import { switchLanguage, text } from "@/lib/text"
 
 const TABS: Tab[] = ["stems", "notes", "practice"]
 const tabFromUrl = () => TABS.find((t) => `#${t}` === location.hash) ?? "stems"
@@ -29,6 +29,7 @@ function Footer() {
       <span>
         {text.independent} <a className={link} href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>
       </span>
+      <button type="button" className={`ml-auto cursor-pointer ${link}`} onClick={switchLanguage}>{text.otherLanguage}</button>
     </footer>
   )
 }
@@ -154,7 +155,7 @@ export default function App() {
         )}
       </main>
       <Footer />
-      <NewSong open={adding} onOpenChange={setAdding} file={file} onFile={setFile} secondsPerWindow={secondsPerWindow} onAdded={(added) => { open(added.id); void refresh() }} />
+      <NewSong open={adding} onOpenChange={setAdding} file={file} onFile={setFile} secondsPerWindow={secondsPerWindow} onAdded={(added) => { open(added.id); if (added.kind === "drums") go("notes"); void refresh() }} />
     </div>
   )
 }
