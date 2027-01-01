@@ -22,6 +22,9 @@ separate process. `NOTES_HOME` points to a folder (default: `../notes-trial`) wi
 
 Without this folder, splitting and playback still work.
 
+A recording of drums alone goes through `kit.py` after the model: it checks by sound which hi-hats, crashes and toms are real. Its
+numbers fit one electronic kit.
+
 ## Interface
 
 The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the build goes to `static/`:

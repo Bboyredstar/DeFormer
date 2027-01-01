@@ -35,16 +35,20 @@ export type Editor = {
   /** The second note of a pair, and the rest the user chose, by its id in the drawing. */
   also: number | null
   rest: string | null
-  /** extend: Shift was held, to choose a second note. */
-  onNote: (id: number, spot: Spot, extend: boolean) => void
+  /** A short click also moves the playhead. extend: Shift was held, to choose a second note. */
+  onNote: (id: number, extend: boolean) => void
   onRest?: (rest: Rest) => void
   /** Set where notes have a length: the user pulled the end of the chosen note. */
   onLength?: (length: number) => void
-  onEmpty: (spot: Spot) => void
+  onEmpty: () => void
+  /** The user pressed and held: an empty place, or a note where onHoldNote is set. */
+  onHold: (spot: Spot) => void
+  onHoldNote?: (id: number, spot: Pick<Spot, "x" | "y">) => void
   onMove: (id: number, at: number, p: number) => void
   /** Why the note cannot stand there, or null. */
   reason: (id: number, at: number, p: number) => string | null
 }
+const HOLD = 450 // ms until a press counts as held
 type Grab = {
   head: Head
   from: number // where the note starts, in ticks
@@ -106,6 +110,7 @@ export function Sheet(props: {
   const drag = useRef<{ fixed: number; x: number; y: number; moved: boolean } | null>(null)
   const dragged = useRef(false)
   const grab = useRef<Grab | null>(null)
+  const held = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; far: number } | null>(null)
   const [ghost, setGhost] = useState<Ghost | null>(null)
   const anchor = useRef<number | null>(null)
   const [stretch, setStretch] = useState<number | null>(null)
@@ -261,6 +266,36 @@ export function Sheet(props: {
     const changed = at !== from || p !== before
     setGhost({ x: at === from ? head.x : xAtTick(bar, at + head.offset), y: yAtStep(bar, line), size: stepHeight(bar), at, p, ledgers, reason: changed ? editor!.reason(head.id, at, p) : null })
   }
+  /** The step and the pitch or drum at a point of the window, and the bar it is in. */
+  const placeAt = (clientX: number, clientY: number) => {
+    const origin = box.current!.getBoundingClientRect()
+    const [x, y] = [clientX - origin.left, clientY - origin.top]
+    const near = bars.filter((b) => y >= b.top - 20 && y <= b.bottom + 20)
+    const bar = near.find((b) => x >= b.left && x < b.right) ?? near.at(-1)
+    return bar && { bar, x, y }
+  }
+  const stopHold = () => {
+    if (held.current) clearTimeout(held.current.timer)
+    held.current = null
+  }
+  useEffect(() => stopHold, [])
+  /** What a long press does here. The press itself still is a click or the start of a drag until then. */
+  const press = (e: React.PointerEvent, head: Head | null | undefined) => {
+    stopHold()
+    const { clientX: x, clientY: y } = e
+    const place = placeAt(x, y)
+    if (head ? !editor!.onHoldNote : !place) return
+    e.currentTarget.setPointerCapture(e.pointerId) // so that letting go is noticed here, also when a menu has opened
+    const timer = setTimeout(() => {
+      held.current = null
+      grab.current = null
+      dragged.current = true // the click that follows is not a tap
+      if (head) return editor!.onHoldNote!(head.id, { x, y })
+      const at = within(snapTick(tickAtX(place!.bar, place!.x), editor!.snap, triplets()), bars.indexOf(place!.bar))
+      editor!.onHold({ at, p: pitchOn(stepAtY(place!.bar, place!.y)), x, y })
+    }, HOLD)
+    held.current = { timer, x, y, far: e.pointerType === "mouse" ? 5 : 10 }
+  }
   const take = (e: React.PointerEvent, head: Head | null | undefined) => {
     const note = head && notes.find((n) => n.id === head.id)
     const chord = note && score.chords.find((c) => c.notes.includes(note))
@@ -270,6 +305,8 @@ export function Sheet(props: {
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const carry = (e: React.PointerEvent) => {
+    const h = held.current
+    if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) >= h.far) stopHold()
     const g = grab.current
     if (!g) return
     if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) < g.far) return
@@ -277,6 +314,7 @@ export function Sheet(props: {
     preview()
   }
   const letGo = (commit: boolean) => {
+    stopHold()
     const g = grab.current
     if (g?.moved) {
       dragged.current = true // the click that follows is not a tap
@@ -363,23 +401,23 @@ export function Sheet(props: {
       }
       return
     }
-    const origin = box.current!.getBoundingClientRect()
-    const x = e.clientX - origin.left
-    const y = e.clientY - origin.top
-    const near = bars.filter((b) => y >= b.top - 20 && y <= b.bottom + 20)
-    const bar = near.find((b) => x >= b.left && x < b.right) ?? near.at(-1)
+    const place = placeAt(e.clientX, e.clientY)
     if (editor) {
       const found = under(e)
       const note = found && notes.find((n) => n.id === found.id)
-      if (note) return editor.onNote(note.id, { at: 0, p: note.p, x: e.clientX, y: e.clientY }, e.shiftKey)
-      if (!bar) return
+      if (note) {
+        if (!e.shiftKey) player.seek(note.on)
+        return editor.onNote(note.id, e.shiftKey)
+      }
+      if (!place) return
+      player.seek(tickTime(grid, tickAtX(place.bar, place.x)))
       const pause = editor.onRest && restUnder(e)
-      if (pause) return editor.onRest!(pause)
-      const at = within(snapTick(tickAtX(bar, x), editor.snap, triplets()), bars.indexOf(bar))
-      editor.onEmpty({ at, p: pitchOn(stepAtY(bar, y)), x: e.clientX, y: e.clientY })
+      if (pause) editor.onRest!(pause)
+      else editor.onEmpty()
       return
     }
-    if (!bar) return
+    if (!place) return
+    const { bar, x } = place
     const i = Math.max(0, Math.min(bar.stops.length - 2, bar.stops.findLastIndex((s) => s.x <= x)))
     player.seek(tickTime(grid, bar.stops[i].at))
   }
@@ -405,15 +443,25 @@ export function Sheet(props: {
         ))}
         <div ref={box} className={cn("score relative", editor && "editable")} role="img" aria-label={text.sheetFor(stemLabel(stem))} onClick={click}
           onPointerDown={(e) => { 
-            if (!bars.length || e.pointerType !== "mouse" || e.button !== 0) return
-            if (editor) take(e, under(e))
+            if (!bars.length || e.button !== 0) return
+            const found = editor && under(e)
+            if (editor && !selecting) press(e, found)
+            if (e.pointerType !== "mouse") return
+            if (editor) take(e, found)
             else if (onLoop && !selecting) hold(e, barUnder(e))
           }}
+          onContextMenu={(e) => { if (editor && (held.current || dragged.current)) e.preventDefault() }} // a finger that is held down
           {...(editor ? holding : { onPointerMove: pull, onPointerUp: release, onPointerCancel: drop })} />
         {/* A finger scrolls the page everywhere except on the selected note. */}
         {editor && handle && (
           <div data-handle aria-hidden className="absolute z-10 size-11 -translate-1/2 cursor-grab touch-none select-none hidden any-pointer-coarse:block" style={{ left: handle.x, top: handle.y }}
-            onPointerDown={(e) => take(e, e.pointerType === "mouse" ? under(e) : handle)} onClick={click} {...holding} />
+            onPointerDown={(e) => {
+              if (e.button !== 0) return
+              const found = e.pointerType === "mouse" ? under(e) : handle
+              press(e, found)
+              take(e, found)
+            }}
+            onContextMenu={(e) => e.preventDefault()} onClick={click} {...holding} />
         )}
         {long && endBar && !ghost && (
           <div data-length aria-hidden className="absolute z-10 flex h-11 w-11 -translate-x-1/2 cursor-ew-resize touch-none items-start justify-center pt-1 select-none"

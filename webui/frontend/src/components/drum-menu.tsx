@@ -13,9 +13,9 @@ const ORDER = [49, 51, 50, 47, 43, 36, 44, 38, 42, 46]
 const RADIUS = 100
 const HALF = 134 // half the size of the menu with its margin
 
-/** The ring of drums that opens where the user clicked the staff. */
+/** The ring of drums that opens where the user held the staff. */
 export function DrumMenu(props: {
-  /** Where the user clicked, in window coordinates. */
+  /** Where the user pressed, in window coordinates. */
   x: number
   y: number
   /** The drum to offer first. */
@@ -44,6 +44,7 @@ export function DrumMenu(props: {
   const ring = useRef<HTMLDivElement>(null)
   const still = useRef(true) // the pointer has not left the clicked point
   const opened = useRef(0)
+  const pressed = useRef(false) // a press began on the menu
   const why = reason(active)
   const clamp = (v: number, size: number) => Math.max(HALF, Math.min(size - HALF, v))
   const [left, top] = [clamp(x, document.documentElement.clientWidth), clamp(y, window.innerHeight)]
@@ -88,8 +89,12 @@ export function DrumMenu(props: {
   return createPortal(
     <div
       className="fixed inset-0 z-50"
+      onPointerDownCapture={() => (pressed.current = true)}
+      onMouseDown={(e) => { if (!pressed.current) e.preventDefault() }} // a finger that lets go must not take the focus away
       onPointerMove={(e) => { if (!near(e)) still.current = false }}
       onClickCapture={(e) => {
+        // Letting go after the long press that opened the menu is not a click on it.
+        if (e.detail && !pressed.current) return e.stopPropagation()
         // A second click on the same point takes the drum that is offered first. Near an edge another drum may lie
         // there; a finger cannot be seen moving away from it, so then only a quick tap counts. On a hit that is there,
         // the point holds the button for its techniques instead.

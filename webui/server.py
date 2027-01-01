@@ -163,6 +163,7 @@ def run_task(job, task):
     command = [NOTES_HOME / ".venv" / "bin" / "python", Path(__file__).parent / "notes_tool.py", kind, source, fresh, stem]
     if stem:
         command.append(job.get("sensitivity", {}).get(stem, "normal"))
+        command.append(job.get("kind", "song"))
     done = subprocess.run([str(part) for part in command], cwd=NOTES_HOME, capture_output=True, text=True, timeout=1800)
     if done.returncode:
         print(done.stderr[-2000:], flush=True)
