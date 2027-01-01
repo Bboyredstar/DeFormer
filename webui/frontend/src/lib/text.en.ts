@@ -90,6 +90,8 @@ export const en = {
   noOriginal: "What the model first heard was not saved for this stem. Listen again once to save it; your notes stay.",
   listenTitle: "Listen again",
   listenHint: "The model always hears the same in the same recording, so choose another setting to get other notes.",
+  listenChoice: "What should be written? Your edits stay. You will see what changes first, and then decide whether to take the new notes.",
+  sameAsNow: "(as now)",
   listenAgain: "Listen again",
   listeningAgain: "Listening again",
   howMuch: "How much to write down",

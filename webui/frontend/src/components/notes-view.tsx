@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { RepeatIcon } from "lucide-react"
+import { RefreshCwIcon, RepeatIcon } from "lucide-react"
 
 import { BarRange } from "@/components/bar-range"
 import { Choice, Switch, Tools } from "@/components/controls"
@@ -77,6 +77,29 @@ type Change = { next?: Note; old?: Note; join?: Link }
 /** What to do in one pass of a repeat; `shift` is its distance to the printed pass in ticks. */
 type Edit = (shift: number) => Change[]
 const nameOf = (run: Run) => `${run.from}.${run.bars}.${run.times}`
+
+/** Starts a new run of the model. Its notes wait under the toolbar until the user has looked at them. */
+function ListenAgain({ studio, stem }: { studio: Studio; stem: string }) {
+  const [open, setOpen] = useState(false)
+  const { raw } = studio.docs[stem]
+  const now = raw && (raw.sensitivity === undefined ? "normal" : raw.sensitivity)
+  const state = studio.job.tasks?.[`notes:${stem}`]
+  const busy = state === "queued" || state === "running"
+  return (
+    <>
+      <Button size="lg" disabled={busy} onClick={() => setOpen(true)}>{busy ? <Spinner /> : <RefreshCwIcon />} {busy ? text.listeningAgain : text.listenAgain}</Button>
+      {state === "error" && <span role="alert" className="text-sm">{text.generateFailed}</span>}
+      <Dialog open={open} onOpenChange={() => setOpen(false)} title={text.listenAgain} description={text.listenChoice}>
+        {(["less", "normal", "more"] as const).map((s) => (
+          <Button key={s} size="lg" variant={s === (now ?? "normal") ? "default" : "secondary"} onClick={() => {
+            studio.detect(`notes:${stem}`, s)
+            setOpen(false)
+          }}>{text.sensitivities[s]}{s === now && ` ${text.sameAsNow}`}</Button>
+        ))}
+      </Dialog>
+    </>
+  )
+}
 
 export function NotesView({ studio }: { studio: Studio }) {
   const { song, grid, settings, setChannel, player, stem: index } = studio
@@ -381,6 +404,7 @@ export function NotesView({ studio }: { studio: Studio }) {
             </Switch>
           ))}
         </div>
+        <ListenAgain studio={studio} stem={stem} />
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           {text.snap}
           <Choice label={text.snap} value={String(snap)} onChange={(value) => setSnap(Number(value))} options={[12, 6, 3, 4].filter((v) => v !== THIRD || grid.unit === 4).map((v) => ({ value: String(v), label: text.snaps[v] }))} />
