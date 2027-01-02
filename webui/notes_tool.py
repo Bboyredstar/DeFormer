@@ -110,19 +110,28 @@ SUSPECTED = 0.2       # how sure the model has to be before a stroke it left out
 SENSITIVITY = {"less": (0.7, 0.55, 0.75), "normal": None, "more": (0.3, 0.3, 0.5)}
 
 
-def recording(path, sensitivity):
-    """The hits in a recording of an electronic kit alone: only the drum model, then the corrections for the kit."""
-    from dettato import audio
+def other_kit(sound, sensitivity):
+    """Only the drum model, then the corrections for an electronic kit."""
     from dettato.drums import DrumTranscriber
     from kit import correct
-    model, sound = DrumTranscriber.from_pretrained(device()), audio.load(str(path)).at(44100)
+    model = DrumTranscriber.from_pretrained(device())
     levels = {"less": 0.7, "normal": model.th_kit, "more": 0.3}
 
     def heard(threshold):
         model.th_kit = threshold
         found = [(h["onset"], h["offset"], h["pitch"], h["velocity"] * 127) for h in model.transcribe(sound)]
         return hits([SimpleNamespace(is_drum=True, notes=found)], sound, 44100)
-    out = correct(heard(levels[sensitivity]), heard(SUSPECTED), sound, 44100)
+    return correct(heard(levels[sensitivity]), heard(SUSPECTED), sound, 44100)
+
+
+def recording(path, sensitivity):
+    """The hits in a recording of drums alone: from the net that knows the user's kit, or for another kit from the drum model."""
+    import pads
+    from dettato import audio
+    sound = audio.load(str(path)).at(44100)
+    out = pads.heard(sound, {"less": 0.7, "normal": 0.5, "more": 0.3}[sensitivity])
+    if out is None:
+        out = other_kit(sound, sensitivity)
     ring = ringing(sound, 44100, sorted({h["on"] for h in out if h["p"] in (42, 44, 46)}))
     for h in out:
         h.pop("ring", None)

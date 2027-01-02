@@ -27,7 +27,7 @@
 
 - Tested only on one Mac: Apple M1 Pro, 16 GB, in Chrome.
 - Separation is slow there: about 34 seconds for each window. A 30-second clip has 10 windows and takes about 6 minutes; a song of three and a half minutes takes about 40 minutes at the default overlap, longer at a higher one.
-- The mode for drum recordings and the video export were tried on that Mac with one real recording of 59 seconds. Compared with the written part, 315 of 350 notes were found and 11 were wrong; the corrections in `webui/kit.py` were tuned on this same recording of a Yamaha module, so expect less from others.
+- The mode for drum recordings and the video export were tried on that Mac with two songs played on a Yamaha module. Drums are recognised by a net trained on single strokes of that kit; neither song was used for the training. Compared with the written parts, it found 733 of 795 and 305 of 339 notes, and 89 and 31 were wrong. Other kits go through the general drum model, so expect less from them.
 - The notes are a draft. The models miss notes, add wrong ones and mix up drums; expect to correct them. Drum notes are experimental. Flams are not detected, only added by hand.
 - One user on one computer. There are no accounts, and the server listens only on `127.0.0.1`.
 - Use songs that you have the right to process.

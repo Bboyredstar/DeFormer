@@ -22,8 +22,9 @@ separate process. `NOTES_HOME` points to a folder (default: `../notes-trial`) wi
 
 Without this folder, splitting and playback still work.
 
-A recording of drums alone goes through `kit.py` after the model: it checks by sound which hi-hats, crashes and toms are real. Its
-numbers fit one electronic kit.
+A recording of drums alone is first heard by `pads.py`, a small net that knows the pads of one electronic kit. It was trained on single
+strokes of each pad, cut out and composed into random music; `pads.npz` holds its weights. When a recording does not sound like
+this kit, the drum model is used instead, and `kit.py` corrects it by sound.
 
 ## Interface
 
