@@ -64,11 +64,12 @@ def heard(wav, threshold=0.5):
         return None
     sure = tries[int(np.argmin(unsure))]
     level = np.array([spectrum[i:i + 3].mean() for i in at]) * 10 / np.log(10)
+    hats = (sure[:, CLOSED] > 0.85).any()   # without a closed hi-hat anywhere, an unsure pedal is only its rattle
     hits = []
     for i, p, loud in zip(at, sure, level):
         drums = set(np.flatnonzero(p > threshold))
         if PEDAL in drums and p[PEDAL] < SURE_PEDAL:
-            drums = drums - {PEDAL} if len(drums) > 1 else {CLOSED}
+            drums = drums - {PEDAL} if len(drums) > 1 or not hats else {CLOSED}
         on = round(i / 100 - 0.1, 2)
         strength = round(float(np.clip(105 + 2 * (loud - np.percentile(level, 90)), 25, 127)))
         hits += [{"on": on, "off": round(on + 0.1, 2), "p": pitch, "v": strength} for pitch in sorted({PITCHES[d] for d in drums})]

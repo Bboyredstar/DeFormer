@@ -43,16 +43,24 @@ def test_another_kit_is_left_to_the_drum_model(monkeypatch):
     assert pads.heard(np.zeros(44100)) is None
 
 
-def test_hits_get_pitches_and_an_unsure_pedal_becomes_a_closed_hat(monkeypatch):
+def pedal_and(monkeypatch, other):
+    """An unsure pedal stroke followed by eleven sure strokes of another drum."""
     sounds(monkeypatch, strokes(12))
 
     def sure(spectrum, at):
         p = np.zeros((len(at), len(pads.PITCHES)))
-        p[:, 0] = 1                                            # kick
-        p[0] = 0
+        p[1:, pads.PITCHES.index(other)] = 1
         p[0, pads.PEDAL] = 0.7
         return p
     monkeypatch.setattr(pads, "probabilities", sure)
-    hits = pads.heard(np.zeros(44100))
-    assert [h["p"] for h in hits] == [42] + [36] * 11
+    return pads.heard(np.zeros(44100))
+
+
+def test_an_unsure_pedal_becomes_a_closed_hat_where_closed_hats_are_played(monkeypatch):
+    hits = pedal_and(monkeypatch, 42)
+    assert [h["p"] for h in hits] == [42] * 12
     assert all(25 <= h["v"] <= 127 for h in hits)
+
+
+def test_an_unsure_pedal_is_left_out_where_no_closed_hat_is_played(monkeypatch):
+    assert [h["p"] for h in pedal_and(monkeypatch, 44)] == [44] * 11
