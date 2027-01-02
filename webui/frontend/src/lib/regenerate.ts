@@ -21,20 +21,29 @@ export function findEdits(notes: Note[], made: Note[], drums: boolean) {
   }
 }
 
-/** Compares two lists for the preview: by id, then by pitch and time. */
+/** Seconds that an edited note can have been moved by and still count as the same one. */
+const MOVED = 0.5
+/** Compares two lists for the preview: by pitch and time, then by id. */
 export function compare(before: Note[], after: Note[], drums: boolean) {
   const free = new Set(before)
   const ids = new Map(before.map((n) => [n.id, n]))
   const pairs = new Map<Note, Note>()
+  // Two runs hear the same hit a few milliseconds apart, which nobody can see in the notes.
+  const alike = (now: Note, was: Note) => same(drums && Math.abs(now.on - was.on) < 0.03 ? { ...now, on: was.on } : now, was, drums)
   const pair = (now: Note, was: Note | undefined) => was && free.delete(was) && pairs.set(now, was)
-  for (const n of after) {
-    const was = ids.get(n.id)
-    if (was && (was.p === n.p || Math.abs(was.on - n.on) < NEAR)) pair(n, was)
+  const byId = (near: number) => {
+    for (const n of after) {
+      const was = ids.get(n.id)
+      if (was && !pairs.has(n) && Math.abs(was.on - n.on) < near) pair(n, was)
+    }
   }
-  for (const n of after) if (!pairs.has(n)) pair(n, nearest(n, free))
+  // A new recognition numbers its notes anew, so an id counts only where the note has hardly moved, and the same pitch nearby comes first.
+  for (const n of after) pair(n, nearest(n, free))
+  byId(NEAR)
+  byId(MOVED)
   return {
     added: after.filter((n) => !pairs.has(n)),
-    changed: after.filter((n) => pairs.has(n) && !same(n, pairs.get(n)!, drums)),
+    changed: after.filter((n) => pairs.has(n) && !alike(n, pairs.get(n)!)),
     removed: [...free],
   }
 }

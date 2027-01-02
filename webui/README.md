@@ -22,6 +22,10 @@ separate process. `NOTES_HOME` points to a folder (default: `../notes-trial`) wi
 
 Without this folder, splitting and playback still work.
 
+A recording of drums alone is first heard by `pads.py`, a small net that knows the pads of one electronic kit. It was trained on single
+strokes of each pad, cut out and composed into random music; `pads.npz` holds its weights. When a recording does not sound like
+this kit, the drum model is used instead, and `kit.py` corrects it by sound.
+
 ## Interface
 
 The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the build goes to `static/`:
@@ -31,6 +35,11 @@ The source is in `frontend/` (React, Vite, Tailwind, shadcn/ui, Verovio); the bu
     npm run dev      # while server.py is running
     npm run build
 
-All interface text is in `frontend/src/lib/text.ts`.
+All interface text is in `frontend/src/lib/text.ru.ts` and `text.en.ts`.
+
+## Video with notes
+
+The browser engraves the pages and measures where each step stands (`lib/strip.ts`, `lib/engraving.ts`). `strip_video.py` draws the
+cursor over them and runs FFmpeg. The sizes of the strip are in both places.
 
 `static/` is committed so that the app runs without Node.js. Rebuild it together with the source.

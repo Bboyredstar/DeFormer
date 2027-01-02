@@ -15,6 +15,8 @@ export type Job = {
   duration?: number
   error?: string
   cancel?: boolean
+  /** "drums": a recording of drums alone, which is not split. */
+  kind?: "song" | "drums"
   tasks?: Record<string, TaskState>
   credit?: { artist: string; page: string; license: string; licenseUrl: string }
 }
@@ -39,7 +41,7 @@ export async function api(path: string, init?: RequestInit) {
   const response = await fetch(`/api/jobs${path}`, init)
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new Error(typeof body?.detail === "string" ? body.detail : text.noAnswer)
+    throw new Error(typeof body?.detail === "string" ? (text.server[body.detail] ?? body.detail) : text.noAnswer)
   }
   return response
 }

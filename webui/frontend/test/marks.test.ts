@@ -121,13 +121,13 @@ test("hammer-ons and pull-offs are for bass and guitar only", () => {
   assert.deepEqual(linkable("drums"), [])
 })
 
-const { rules } = ALL_RULES
+const rules = ALL_RULES
 test("a flam or a roll takes both hands, the feet stay free", () => {
   assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], rules), "hands")
   assert.equal(conflict({ p: 42 }, [{ p: 38, marks: ["roll"] }], rules), "hands")
   assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 36 }], rules), null)
   assert.equal(conflict({ p: 38, marks: ["accent"] }, [{ p: 42 }], rules), null)
-  assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], { ...rules, hands: false }), null)
+  assert.equal(conflict({ p: 38, marks: ["flam"] }, [{ p: 42 }], { ...rules, rules: { ...rules.rules, hands: false } }), null)
 })
 test("the rules never hide a hit the user marked, nor its small notes", () => {
   const raw = [note(1, 0, 3, 38), note(2, 3, 3, 38), note(3, 12, 3, 38)]
@@ -172,4 +172,12 @@ test("a slur over several notes closes the small gaps between them, but keeps re
   near(a.off, 0.5)
   near(b.off, 1)
   near(c.off, 1.25)
+})
+test("the stack and the ride bell have signs of their own and a footnote in the file for other programs", () => {
+  const hits = [52, 53, 49, 51].map((p, id) => note(id, id * 12, 12, p))
+  const file = xml(hits, "drums").xml
+  assert.deepEqual([...file.matchAll(/<notehead>([^<]+)/g)].map((m) => m[1]), ["cross", "diamond", "x", "x"])
+  assert.match(file, /<credit-words[^>]*>◆ [^<]+ {4}\+ [^<]+<\/credit-words>/)
+  assert.doesNotMatch(xml(hits.slice(2), "drums").xml, /<credit/)
+  assert.doesNotMatch(xml(hits, "drums", [], true).xml, /<credit/)
 })

@@ -1,7 +1,7 @@
 """Rhythm and note detection. Runs in its own Python environment, started by server.py as a separate process.
 
     python notes_tool.py rhythm MIX.flac OUT.json        Beat This!  -> beat and downbeat times
-    python notes_tool.py notes STEM.flac OUT.json NAME [less|normal|more]   Dettato  -> notes in seconds
+    python notes_tool.py notes STEM.flac OUT.json NAME [less|normal|more] [song|drums]   Dettato  -> notes in seconds
 
 The current directory must hold the `dettato` and `beat_this` checkouts and a `weights` folder.
 """
@@ -10,6 +10,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 HOME = Path.cwd()
 os.environ["DETTATO_WEIGHTS"] = str(HOME / "weights")
@@ -64,8 +65,9 @@ def unsure(wav, rate, on, off, pitch, name):
 
 
 # Dettato often writes one hit under two neighbouring General MIDI numbers (42 and 44, 38 and 40).
-KIT = {35: 36, 37: 38, 39: 38, 40: 38, 44: 42, 53: 51, 59: 51, 52: 49, 55: 49, 57: 49, 48: 50, 45: 47, 41: 43}
-KIT.update({n: n for n in (36, 38, 42, 46, 51, 49, 50, 47, 43)})
+# A pedal hi-hat (44) stays one only where no other hi-hat sounds at the same time, see hits().
+KIT = {35: 36, 37: 38, 39: 38, 40: 38, 53: 51, 59: 51, 52: 49, 55: 49, 57: 49, 48: 50, 45: 47, 41: 43}
+KIT.update({n: n for n in (36, 38, 42, 44, 46, 51, 49, 50, 47, 43)})
 
 
 def ringing(wav, rate, times):
@@ -88,6 +90,8 @@ def ringing(wav, rate, times):
 def hits(tracks, wav, rate):
     """Every hit with its strength and, for hi-hats, how it rings. The drum rules in the browser use both."""
     found = sorted((float(on), KIT[int(p)], float(v)) for t in tracks if t.is_drum for on, _, p, v in t.notes if int(p) in KIT)
+    stick = [on for on, drum, _ in found if drum in (42, 46)]
+    found = [h for h in found if h[1] != 44 or not any(abs(h[0] - on) <= 0.045 for on in stick)]
     last, out = {}, []
     for on, drum, strength in found:
         if on - last.get(drum, -1) > 0.045:
@@ -102,10 +106,43 @@ def hits(tracks, wav, rate):
 
 # How sure the model has to be of a drum hit, of a pitched note it checks, and of one it adds on checking.
 # Compared on Flypaper: "less" only left notes out, "more" added some and kept the others (one drum hit moved by 20-40 ms).
+SUSPECTED = 0.2       # how sure the model has to be before a stroke it left out is checked by ear, see kit.py
 SENSITIVITY = {"less": (0.7, 0.55, 0.75), "normal": None, "more": (0.3, 0.3, 0.5)}
 
 
-def notes(path, name, sensitivity="normal"):
+def other_kit(sound, sensitivity):
+    """Only the drum model, then the corrections for an electronic kit."""
+    from dettato.drums import DrumTranscriber
+    from kit import correct
+    model = DrumTranscriber.from_pretrained(device())
+    levels = {"less": 0.7, "normal": model.th_kit, "more": 0.3}
+
+    def heard(threshold):
+        model.th_kit = threshold
+        found = [(h["onset"], h["offset"], h["pitch"], h["velocity"] * 127) for h in model.transcribe(sound)]
+        return hits([SimpleNamespace(is_drum=True, notes=found)], sound, 44100)
+    return correct(heard(levels[sensitivity]), heard(SUSPECTED), sound, 44100)
+
+
+def recording(path, sensitivity):
+    """The hits in a recording of drums alone: from the net that knows the user's kit, or for another kit from the drum model."""
+    import pads
+    from dettato import audio
+    sound = audio.load(str(path)).at(44100)
+    out = pads.heard(sound, {"less": 0.7, "normal": 0.5, "more": 0.3}[sensitivity])
+    if out is None:
+        out = other_kit(sound, sensitivity)
+    ring = ringing(sound, 44100, sorted({h["on"] for h in out if h["p"] in (42, 44, 46)}))
+    for h in out:
+        h.pop("ring", None)
+        if h["p"] in (42, 44, 46) and ring.get(h["on"]) is not None:
+            h["ring"] = ring[h["on"]]
+    return sorted(out, key=lambda h: (h["on"], h["p"]))
+
+
+def notes(path, name, sensitivity="normal", kind="song"):
+    if kind == "drums":
+        return {"notes": [{"id": i, **n} for i, n in enumerate(recording(path, sensitivity))], "sensitivity": sensitivity}
     from dettato import Dettato
     model = Dettato.from_pretrained(device())
     if SENSITIVITY[sensitivity]:
@@ -128,5 +165,5 @@ def notes(path, name, sensitivity="normal"):
 
 if __name__ == "__main__":
     kind, source, target = sys.argv[1:4]
-    result = rhythm(source) if kind == "rhythm" else notes(source, *sys.argv[4:6])
+    result = rhythm(source) if kind == "rhythm" else notes(source, *sys.argv[4:7])
     Path(target).write_text(json.dumps(result))

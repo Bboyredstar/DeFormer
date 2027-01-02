@@ -156,3 +156,14 @@ test("the preview tells added, removed and changed notes apart", () => {
   const c = compare(heard, [...heard.slice(1, 5).map((n) => (n.id === 2 ? { ...n, off: 1.1 } : n)), { id: 50, on: 4.01, off: 4.25, p: 48 }, { id: 51, on: 5, off: 5.2, p: 60 }], false)
   assert.deepEqual([c.added.map((n) => n.id), c.changed.map((n) => n.id), c.removed.map((n) => n.id)], [[51], [2, 50], [0]])
 })
+test("a new recognition of the same hits changes nothing, whatever their numbers are", () => {
+  const before = make([[0, KICK], [1, SNARE], [2, KICK], [3, SNARE]])
+  const after = make([[0.01, KICK], [0.5, KICK], [1.01, SNARE], [2.01, KICK], [3.01, CRASH]])
+  const { added, changed, removed } = compare(before, after, true)
+  assert.deepEqual([added.map((n) => n.on), changed, removed.map((n) => n.on)], [[0.5, 3.01], [], [3]])
+})
+test("a hit that the user moved or renamed is one change", () => {
+  const before = make([[0, KICK], [1, SNARE]])
+  const moved = compare(before, [{ ...before[0], on: 0.25 }, { ...before[1], p: CRASH }], true)
+  assert.deepEqual([moved.added.length, moved.changed.length, moved.removed.length], [0, 2, 0])
+})

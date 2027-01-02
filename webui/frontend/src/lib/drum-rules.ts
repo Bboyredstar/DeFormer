@@ -7,13 +7,19 @@ import { stepper } from "./steps.ts"
 export type RawHit = Pick<Note, "id" | "on" | "p" | "v" | "ring">
 export const RULES = ["repeat", "hat", "pedal", "hands"] as const
 export type Rule = (typeof RULES)[number]
+/** What a drummer can play. sticks: hits of the hands at once.   apart: drums that never sound together; the first one stays, the second goes.
+ *  absent: drums that are not played in this recording. */
+export type Limits = { rules: Record<Rule, boolean>; sticks: number; apart: [number, number][]; absent: number[] }
 /** keep: hits the user brought back; no rule hides them again. */
-export type DrumSettings = { rules: Record<Rule, boolean>; keep: number[] }
-export const ALL_RULES: DrumSettings = { rules: { repeat: true, hat: true, pedal: true, hands: true }, keep: [] }
-export type Hidden = { note: Note; rule: Rule }
+export type DrumSettings = Limits & { keep: number[] }
+export const ALL_RULES: DrumSettings = { rules: { repeat: true, hat: true, pedal: true, hands: true }, sticks: 2, apart: [[49, 42]], absent: [], keep: [] }
+/** Settings saved by an earlier version lack the newer parts. */
+export const complete = (saved: Partial<DrumSettings> | null, base: DrumSettings = ALL_RULES): DrumSettings => ({ ...base, ...saved, rules: { ...base.rules, ...saved?.rules } })
+/** by: the drum that stays instead, for drums that never sound together. */
+export type Hidden = { note: Note; rule: Rule | "apart" | "absent"; by?: number }
 
 const [SNARE, CLOSED, PEDAL, OPEN] = [38, 42, 44, 46]
-const CYMBALS = [CLOSED, OPEN, 51, 49]
+const CYMBALS = [CLOSED, OPEN, 51, 53, 49, 52]
 const HANDS = [SNARE, ...CYMBALS, 50, 47, 43]
 const FASTEST = 0.06 // seconds; one drum cannot be struck twice sooner than this
 const CLEARLY_LOUDER = 10 // strength
@@ -30,13 +36,14 @@ function handsFor(hits: Hit[]) {
 }
 
 /** Why this drum cannot join the drums already on a step, or null when it can. */
-export function conflict(hit: Hit, others: Hit[], rules: DrumSettings["rules"]): "same" | Rule | null {
+export function conflict(hit: Hit, others: Hit[], { rules, sticks, apart }: Limits): "same" | "apart" | Rule | null {
   const { p } = hit
   const has = (...any: number[]) => others.some((o) => any.includes(o.p))
   if (has(p)) return "same"
   if (rules.hat && ((p === CLOSED && has(OPEN, PEDAL)) || ((p === OPEN || p === PEDAL) && has(CLOSED)))) return "hat"
   if (rules.pedal && ((p === OPEN && has(PEDAL)) || (p === PEDAL && has(OPEN)))) return "pedal"
-  if (rules.hands && HANDS.includes(p) && handsFor([hit, ...others]) > 2) return "hands"
+  if (apart.some(([a, b]) => (p === a && has(b)) || (p === b && has(a)))) return "apart"
+  if (rules.hands && HANDS.includes(p) && handsFor([hit, ...others]) > sticks) return "hands"
   return null
 }
 
@@ -44,7 +51,7 @@ export function conflict(hit: Hit, others: Hit[], rules: DrumSettings["rules"]):
  * Hides hits that a drummer could not play. It never changes the notes: hits that the user added, changed or
  * brought back always stay, and switching a rule off shows its hits again.
  */
-export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }: DrumSettings, grid: Grid) {
+export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, sticks, apart, absent, keep }: DrumSettings, grid: Grid) {
   const heard = new Map(raw?.map((h) => [h.id, h]))
   const hidden = new Map<number, Hidden>()
   const model = (n: Note) => {
@@ -53,18 +60,20 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
   }
   const fixed = (n: Note) => keep.includes(n.id) || (!!raw && !model(n))
   const strength = (n: Note) => model(n)?.v ?? 64
-  const hide = (note: Note, rule: Rule) => hidden.set(note.id, { note, rule })
+  const hide = (note: Note, rule: Hidden["rule"], by?: number) => hidden.set(note.id, { note, rule, by })
   /** Hides the loser, unless the user wants it; then the other one goes. */
-  const settle = (loser: Note, winner: Note, rule: Rule) => {
-    if (!fixed(loser)) hide(loser, rule)
-    else if (!fixed(winner)) hide(winner, rule)
+  const settle = (loser: Note, winner: Note, rule: Hidden["rule"]) => {
+    if (!fixed(loser)) hide(loser, rule, winner.p)
+    else if (!fixed(winner)) hide(winner, rule, loser.p)
   }
   const sorted = [...notes].sort((a, b) => a.on - b.on)
   const stepOf = stepper(notes, grid)
+  for (const n of sorted) if (absent.includes(n.p) && !fixed(n)) hide(n, "absent")
 
   if (rules.repeat) {
     const last = new Map<number, Note>()
     for (const n of sorted) {
+      if (hidden.has(n.id)) continue
       const before = last.get(n.p)
       if (before && (n.on - before.on < FASTEST || stepOf(n) === stepOf(before)))
         settle(...((strength(n) > strength(before) ? [before, n] : [n, before]) as [Note, Note]), "repeat")
@@ -79,6 +88,11 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
   }
   for (const step of steps.values()) {
     const find = (p: number) => step.find((n) => n.p === p && !hidden.has(n.id))
+    // The pairs are the user's choice, so they come before the rules that choose by loudness.
+    for (const [stays, goes] of apart) {
+      const [a, b] = [find(stays), find(goes)]
+      if (a && b && a !== b) settle(b, a, "apart")
+    }
     if (rules.hat) {
       const [closed, open] = [find(CLOSED), find(OPEN)]
       if (closed && open) {
@@ -100,7 +114,7 @@ export function applyRules(notes: Note[], raw: RawHit[] | null, { rules, keep }:
     }
     if (rules.hands) {
       let hands = step.filter((n) => HANDS.includes(n.p) && !hidden.has(n.id))
-      while (handsFor(hands) > 2) {
+      while (handsFor(hands) > sticks) {
         // Cymbals leak into a snare hit more often than the other way round.
         const bleed = hands.some((n) => CYMBALS.includes(n.p) && !fixed(n))
         const free = hands.filter((n) => !fixed(n) && !(bleed && n.p === SNARE))

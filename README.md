@@ -10,9 +10,11 @@
 
 ## What it does
 
+- **Drum recordings.** Add a recording of drums alone, for example from a drum module. It is not split: the notes are written straight away.
+- **Video with notes.** Exports the drum notes as an MP4 strip with a cursor that follows the recording, to lay over a clip in a video editor: 4 bars for 16:9 (3840 × 520) or 2 bars for 9:16 (2160 × 616). It has the sound of the recording, so it can be lined up by ear.
 - **Stems.** Splits a song into drums, bass, vocals, piano, acoustic and electric guitar, wind, pitched percussion, keys, sitar, sound effects and strings. Mute, solo, volume and pan for each.
 - **Sheet music.** Writes the notes of a stem, drums included, and lets you correct them on the staff: drag, add, delete, change lengths and rests, add flams, rolls, slurs, slides and more.
-- **Rules.** Drum rules hide what a drummer could not play. You can add rules of your own for each song and stem, preview the result, and go back to earlier versions.
+- **Rules.** Drum rules hide what a drummer could not play; you set which drums never sound together, how many hits the hands can make at once, and which drums a recording does not have. You can add rules of your own for each song and stem, preview the result, and go back to earlier versions.
 - **Practice.** The sheet follows the music. Slow the song down and loop the bars you are learning.
 - **Metronome.** Follows the beat found in the song. Tempo, meter and the first beat can be corrected.
 - **Export.** Mix (with or without the metronome), stems, metronome, PDF, MIDI and MusicXML.
@@ -25,6 +27,7 @@
 
 - Tested only on one Mac: Apple M1 Pro, 16 GB, in Chrome.
 - Separation is slow there: about 34 seconds for each window. A 30-second clip has 10 windows and takes about 6 minutes; a song of three and a half minutes takes about 40 minutes at the default overlap, longer at a higher one.
+- The mode for drum recordings and the video export were tried on that Mac with two songs played on a Yamaha module. Drums are recognised by a net trained on single strokes of that kit; neither song was used for the training. Compared with the written parts, it found 733 of 795 and 305 of 339 notes, and 89 and 31 were wrong. Other kits go through the general drum model, so expect less from them.
 - The notes are a draft. The models miss notes, add wrong ones and mix up drums; expect to correct them. Drum notes are experimental. Flams are not detected, only added by hand.
 - One user on one computer. There are no accounts, and the server listens only on `127.0.0.1`.
 - Use songs that you have the right to process.
@@ -58,9 +61,11 @@ You need macOS on Apple silicon, Python 3.10 and 3.12, git, and about 3 GB of fr
 git clone <this repository> stemroom
 cd stemroom
 python3.10 -m venv .venv
-.venv/bin/python -m pip install -e . fastapi uvicorn python-multipart
+.venv/bin/python -m pip install -e . fastapi uvicorn python-multipart imageio-ffmpeg
 curl -L --create-dirs -o checkpoints/deformer_s.pt https://huggingface.co/facebook/DeFormer/resolve/main/deformer_s.pt
 ```
+
+`imageio-ffmpeg` brings FFmpeg for the video export; one that is already installed is used first. For recordings of drums alone you can leave out the last command, the separation model.
 
 **2. Beats and notes** (about 185 MB of weights). Without this step, splitting and playback still work.
 
@@ -86,12 +91,16 @@ cd ..
 NOTES_HOME="$PWD/notes-trial" .venv/bin/python webui/server.py
 ```
 
+Or put an icon on the desktop once: `webui/make_mac_app.sh`. A double click on it starts the program on port 7861 and opens it in the browser; quitting Stemroom in the Dock stops it. If you move this folder, make the icon again.
+
 Open <http://localhost:7860> and add a song. Songs, stems and notes stay in `data/webui/` on your computer.
+
+The interface is in Russian; the link at the bottom right switches it to English.
 
 ## Tests
 
 ```bash
-.venv/bin/python -m pip install pytest
+.venv/bin/python -m pip install pytest httpx
 .venv/bin/python -m pytest webui
 cd webui/frontend && npm ci && npm test
 ```
@@ -108,6 +117,7 @@ This repository is a fork of [facebookresearch/DeFormer](https://github.com/face
 | [Dettato](https://github.com/kobimusic/dettato) | notes | Apache-2.0 |
 | [Beat This!](https://github.com/CPJKU/beat_this) | beats | MIT |
 | [Verovio](https://www.verovio.org) 6.5.0 | drawing sheet music | LGPL-3.0 |
+| [FFmpeg](https://ffmpeg.org) | making the video | LGPL or GPL, depending on the build |
 | [Onest](https://github.com/googlefonts/onest) | font | OFL-1.1 |
 
 Dettato, Beat This! and the weights are downloaded by you and are not part of this repository.

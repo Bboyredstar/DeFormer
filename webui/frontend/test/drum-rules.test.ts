@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { ALL_RULES, applyRules, type DrumSettings, type RawHit, type Rule } from "../src/lib/drum-rules.ts"
+import { ALL_RULES, applyRules, complete, conflict, type DrumSettings, type RawHit, type Rule } from "../src/lib/drum-rules.ts"
 import { AS_DETECTED, Grid } from "../src/lib/rhythm.ts"
 
 // 120 BPM, 4/4: a sixteenth lasts 0.125 s.
@@ -72,4 +72,29 @@ test("running the rules twice changes nothing more", () => {
   const { raw, notes } = make([[1, CLOSED, 80, -5], [1, OPEN, 80, -5], [1, SNARE], [1, CRASH, 70], [1, RIDE, 60]])
   const once = applyRules(notes, raw, ALL_RULES, grid).kept
   assert.deepEqual(applyRules(once, raw, ALL_RULES, grid).kept, once)
+})
+test("a crash hides a closed hi-hat, and the user can set other pairs", () => {
+  assert.deepEqual(run([[1, KICK], [1, CRASH, 50], [1, CLOSED, 90]]), { kept: [KICK, CRASH], hidden: [[CLOSED, "apart"]] })
+  assert.deepEqual(run([[1, CRASH], [1, CLOSED]], { ...ALL_RULES, apart: [] }).kept, [CRASH, CLOSED])
+  assert.deepEqual(run([[1, CRASH], [1, RIDE], [1, TOM, 10]], { ...ALL_RULES, apart: [[CRASH, RIDE]] }).kept, [CRASH, TOM])
+  assert.equal(conflict({ p: CLOSED }, [{ p: CRASH }], ALL_RULES), "apart")
+  assert.equal(conflict({ p: CRASH }, [{ p: CLOSED }], ALL_RULES), "apart")
+})
+test("the number of hits of the hands can be set", () => {
+  assert.deepEqual(run([[1, SNARE, 90], [1, TOM, 60]], { ...ALL_RULES, sticks: 1 }).kept, [SNARE])
+  assert.equal(run([[1, SNARE], [1, TOM], [1, 50]], { ...ALL_RULES, sticks: 3 }).kept.length, 3)
+})
+test("a drum that is not played goes first and takes nothing with it", () => {
+  const settings = { ...ALL_RULES, absent: [RIDE] }
+  assert.deepEqual(run([[1, SNARE, 40], [1, OPEN, 50], [1, RIDE, 100], [2, RIDE]], settings), { kept: [SNARE, OPEN], hidden: [[RIDE, "absent"], [RIDE, "absent"]] })
+  assert.deepEqual(run([[2, RIDE]], { ...settings, keep: [0] }).kept, [RIDE])
+})
+test("settings from an earlier version get the newer parts", () => {
+  const old = complete({ rules: { ...ALL_RULES.rules, hat: false }, keep: [3] })
+  assert.deepEqual(old, { ...ALL_RULES, rules: { ...ALL_RULES.rules, hat: false }, keep: [3] })
+})
+test("the user's pair decides before the hi-hat rule does", () => {
+  const settings: DrumSettings = { ...ALL_RULES, apart: [[CRASH, CLOSED], [CLOSED, OPEN]] }
+  assert.deepEqual(run([[1, CLOSED, 50], [1, OPEN, 100]], settings), { kept: [CLOSED], hidden: [[OPEN, "apart"]] })
+  assert.deepEqual(run([[1, CRASH, 90], [1, CLOSED, 100], [1, OPEN, 50]]), { kept: [CRASH, OPEN], hidden: [[CLOSED, "apart"]] })
 })

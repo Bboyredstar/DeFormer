@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
 import { api, getJson, post, postJson, putJson, type DrumData, type Job, type Link, type Note, type RhythmData, type SongData, type StemDoc } from "@/lib/api"
-import { ALL_RULES, applyRules, type DrumSettings, type Hidden } from "@/lib/drum-rules"
+import { applyRules, complete, type DrumSettings, type Hidden } from "@/lib/drum-rules"
+import { ownDefaults } from "@/lib/drum-defaults"
 import { clock } from "@/lib/format"
 import { perform, soundLinks } from "@/lib/marks"
 import { silenced, withoutPart } from "@/lib/mix"
@@ -44,7 +45,6 @@ export function Song(props: Props) {
 }
 
 const notesOf = (docs: Docs): Record<string, Note[]> => Object.fromEntries(Object.entries(docs).map(([name, doc]) => [name, doc.notes]))
-const complete = (saved: DrumSettings | null): DrumSettings => (saved ? { ...saved, rules: { ...ALL_RULES.rules, ...saved.rules } } : ALL_RULES)
 const loopKey = (id: string) => `stemroom.loop.${id}`
 /** The section chosen last time, or the first four bars, switched off. */
 function savedLoop(id: string, grid: Grid): LoopBars {
@@ -94,7 +94,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
   const [docs, setDocs] = useState(savedDocs)
   /** The stored version of each stem's notes. The server refuses changes made to an older one. */
   const revs = useRef<Record<string, number>>(Object.fromEntries(Object.entries(savedDocs).map(([name, doc]) => [name, doc.rev])))
-  const [drumSettings, setDrumSettings] = useState<DrumSettings>(() => complete(savedDrums.settings))
+  const [drumSettings, setDrumSettings] = useState<DrumSettings>(() => complete(savedDrums.settings, ownDefaults()))
   const [history, setHistory] = useState<Record<string, { notes: Note[]; links: Link[] }[]>>({})
   const [unsaved, setUnsaved] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -181,7 +181,7 @@ function Desk({ job, tab, onTab, exporting, onExporting, onChanged, song, rhythm
       setDocs((old) => ({ ...old, [name]: all[name] }))
       setNotes((old) => ({ ...old, [name]: all[name].notes }))
       setHistory((old) => ({ ...old, [name]: [] }))
-      if (name === "drums") setDrumSettings(complete(drums.settings))
+      if (name === "drums") setDrumSettings(complete(drums.settings, ownDefaults()))
     }, text.replaceFailed)
 
   const studio: Studio = {
