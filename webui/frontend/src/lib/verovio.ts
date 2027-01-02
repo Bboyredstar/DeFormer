@@ -21,7 +21,7 @@ export async function drawScreen(xml: string, width: number, scale: number) {
 /** A4 pages for printing. */
 export async function drawPages(xml: string) {
   const tk = await load()
-  tk.setOptions({ ...COMMON, scale: 100, pageWidth: 2100, pageHeight: 2750, adjustPageHeight: false, svgViewBox: true })
+  tk.setOptions({ ...COMMON, scale: 100, pageWidth: 2100, pageHeight: 2650, adjustPageHeight: false, svgViewBox: true })
   tk.loadData(xml)
   return Array.from({ length: tk.getPageCount() }, (_, i) => tk.renderToSVG(i + 1))
 }

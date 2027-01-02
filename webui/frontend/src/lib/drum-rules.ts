@@ -19,7 +19,7 @@ export const complete = (saved: Partial<DrumSettings> | null, base: DrumSettings
 export type Hidden = { note: Note; rule: Rule | "apart" | "absent"; by?: number }
 
 const [SNARE, CLOSED, PEDAL, OPEN] = [38, 42, 44, 46]
-const CYMBALS = [CLOSED, OPEN, 51, 49]
+const CYMBALS = [CLOSED, OPEN, 51, 53, 49, 52]
 const HANDS = [SNARE, ...CYMBALS, 50, 47, 43]
 const FASTEST = 0.06 // seconds; one drum cannot be struck twice sooner than this
 const CLEARLY_LOUDER = 10 // strength

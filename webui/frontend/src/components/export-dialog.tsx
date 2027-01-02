@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { createPortal } from "react-dom"
 
+import { Footnote } from "@/components/footnote"
 import { Check, Choice } from "@/components/controls"
 import { report } from "@/lib/report"
 import { makeScore } from "@/components/sheet"
@@ -129,6 +130,7 @@ export function ExportDialog({ studio, open, onOpenChange }: { studio: Studio; o
               {job.credit && `. ${job.credit.artist}, ${job.credit.license}`}
             </p>
             <div dangerouslySetInnerHTML={{ __html: pages.svg.join("") }} />
+            <Footnote studio={studio} stem={pages.stem} />
           </div>,
           document.body
         )}

@@ -173,3 +173,11 @@ test("a slur over several notes closes the small gaps between them, but keeps re
   near(b.off, 1)
   near(c.off, 1.25)
 })
+test("the stack and the ride bell have signs of their own and a footnote in the file for other programs", () => {
+  const hits = [52, 53, 49, 51].map((p, id) => note(id, id * 12, 12, p))
+  const file = xml(hits, "drums").xml
+  assert.deepEqual([...file.matchAll(/<notehead>([^<]+)/g)].map((m) => m[1]), ["cross", "diamond", "x", "x"])
+  assert.match(file, /<credit-words[^>]*>◆ [^<]+ {4}\+ [^<]+<\/credit-words>/)
+  assert.doesNotMatch(xml(hits.slice(2), "drums").xml, /<credit/)
+  assert.doesNotMatch(xml(hits, "drums", [], true).xml, /<credit/)
+})

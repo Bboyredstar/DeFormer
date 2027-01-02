@@ -9,9 +9,9 @@ import { text } from "@/lib/text"
 import { cn } from "@/lib/utils"
 
 /** Clockwise from the top: cymbals and hi-hats on the left and top, drums from high to low, feet at the bottom. */
-const ORDER = [49, 51, 50, 47, 43, 36, 44, 38, 42, 46]
-const RADIUS = 100
-const HALF = 134 // half the size of the menu with its margin
+const ORDER = [49, 51, 53, 50, 47, 43, 36, 44, 38, 42, 46, 52]
+const RADIUS = 114
+const HALF = 148 // half the size of the menu with its margin
 
 /** The ring of drums that opens where the user held the staff. */
 export function DrumMenu(props: {
@@ -107,7 +107,7 @@ export function DrumMenu(props: {
       onKeyDown={key}
     >
       <div ref={ring} role="menu" aria-label={current === undefined ? text.addHere : text.changeHere} className="absolute size-0" style={{ left, top }}>
-        <div className="absolute -top-32 -left-32 size-64 rounded-full bg-popover shadow-2xl ring-1 ring-foreground/15" />
+        <div className="absolute -top-36 -left-36 size-72 rounded-full bg-popover shadow-2xl ring-1 ring-foreground/15" />
         {items.map((item, i) => {
           const angle = (i / items.length) * 2 * Math.PI
           const blocked = reason(item)

@@ -10,13 +10,13 @@ import torch
 from torch import nn
 
 WEIGHTS = Path(__file__).with_name("pads.npz")
-# Kick, snare, high, mid and floor tom, crash, closed and open hi-hat, pedal, ride, stack. The stack is written as a crash.
-PITCHES = (36, 38, 50, 47, 43, 49, 42, 46, 44, 51, 49)
+# Kick, snare, high, mid and floor tom, crash, closed and open hi-hat, pedal, ride, stack, ride bell.
+PITCHES = (36, 38, 50, 47, 43, 49, 42, 46, 44, 51, 52, 53)
 CLOSED, PEDAL = PITCHES.index(42), PITCHES.index(44)
 BEFORE, AFTER, BANDS = 8, 24, 160   # frames of 10 ms around a stroke
 ATTACK = 0.8                        # how much the sound has to rise
 KICKS = -2.8                        # level of the low bands at the loud kicks; other recordings are moved to it
-OTHER_KIT = 0.62                    # share of strokes with an unsure drum; 0.26-0.59 on this kit, 0.65 and more on others
+OTHER_KIT = 0.65                    # share of strokes with an unsure drum; up to 0.52 in songs on this kit, 0.79 and more on others
 SURE_PEDAL = 0.8                    # below this a pedal is a soft closed hi-hat
 
 
@@ -56,10 +56,13 @@ def heard(wav, threshold=0.5):
     at = attacks(spectrum)
     if len(at) < 8:
         return None
-    spectrum = spectrum + KICKS - np.percentile(spectrum[at][:, :6].mean(1), 90)
-    sure = probabilities(spectrum, at)
-    if ((sure > 0.15) & (sure < 0.85)).any(1).mean() > OTHER_KIT:
+    # The loud kicks tell how loud the recording is. Without kicks they tell nothing, so the level as it is gets a try too.
+    moved = [spectrum + KICKS - np.percentile(spectrum[at][:, :6].mean(1), 90), spectrum - 0.7]
+    tries = [probabilities(s, at) for s in moved]
+    unsure = [((p > 0.15) & (p < 0.85)).any(1).mean() for p in tries]
+    if min(unsure) > OTHER_KIT:
         return None
+    sure = tries[int(np.argmin(unsure))]
     level = np.array([spectrum[i:i + 3].mean() for i in at]) * 10 / np.log(10)
     hits = []
     for i, p, loud in zip(at, sure, level):

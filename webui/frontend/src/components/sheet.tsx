@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Spinner } from "@/components/ui/spinner"
+import { Footnote } from "@/components/footnote"
 import { drumAtStep, drumStep } from "@/lib/drums"
 import { bottomStep, pitchName, chooseClef, findKey, musicXml, pitchAtStep, quantize, stepOfPitch, type Rest } from "@/lib/score"
 import { titleOf } from "@/lib/format"
@@ -497,6 +498,7 @@ export function Sheet(props: {
           </p>
         )}
       </div>
+      <Footnote studio={studio} stem={stem} />
     </div>
   )
 }

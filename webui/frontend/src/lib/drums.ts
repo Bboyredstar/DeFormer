@@ -1,5 +1,5 @@
 /** The kit: General MIDI number, place on the staff (step and octave as in MusicXML) and notehead. */
-export type Drum = { midi: number; step: string; octave: number; head?: "x" | "circle-x" }
+export type Drum = { midi: number; step: string; octave: number; head?: "x" | "circle-x" | "diamond" | "cross" }
 export const DRUMS: Drum[] = [
   { midi: 36, step: "F", octave: 4 },
   { midi: 38, step: "C", octave: 5 },
@@ -7,12 +7,18 @@ export const DRUMS: Drum[] = [
   { midi: 46, step: "G", octave: 5, head: "circle-x" },
   { midi: 44, step: "D", octave: 4, head: "x" },
   { midi: 51, step: "F", octave: 5, head: "x" },
+  { midi: 53, step: "F", octave: 5, head: "diamond" },
   { midi: 49, step: "A", octave: 5, head: "x" },
+  { midi: 52, step: "B", octave: 5, head: "cross" },
   { midi: 50, step: "E", octave: 5 },
   { midi: 47, step: "D", octave: 5 },
   { midi: 43, step: "A", octave: 4 },
 ]
 export const drumOf = (midi: number) => DRUMS.find((d) => d.midi === midi) ?? DRUMS[1]
+
+/** Drums whose sign not every drummer knows; a footnote under the notes explains it. */
+const EXPLAINED = [52, 53]
+export const footnotes = (notes: { p: number }[]) => DRUMS.filter((d) => EXPLAINED.includes(d.midi) && notes.some((n) => n.p === d.midi))
 
 /** Staff position of a drum, counted like pitchAtStep. */
 export const drumStep = (midi: number) => {
@@ -66,6 +72,8 @@ export function hit(ctx: BaseAudioContext, to: AudioNode, at: number, midi: numb
     case 44: return [hiss(6000, 0.1, 0.06)]
     case 46: return [hiss(7000, 0.18, 0.3)]
     case 51: return [hiss(6000, 0.1, 0.4), skin(3100, 3000, 0.04, 0.3)]
+    case 53: return [hiss(6000, 0.06, 0.3), skin(3100, 3000, 0.1, 0.5)]
+    case 52: return [hiss(4500, 0.22, 0.14)]
     case 49: return [hiss(4000, 0.22, 0.9)]
     case 50: return [skin(260, 170, 0.45, 0.3)]
     case 47: return [skin(190, 120, 0.45, 0.35)]

@@ -11,7 +11,7 @@ import type { Studio } from "@/lib/studio"
 import { text } from "@/lib/text"
 
 const ORDER = ["hat", "pedal", "repeat"] as const
-const CYMBALS_FIRST = [49, 51, 46, 42, 50, 47, 43, 38, 36, 44]
+const CYMBALS_FIRST = [49, 51, 46, 42, 52, 53, 50, 47, 43, 38, 36, 44]
 const drumOptions = DRUMS.map((d) => ({ value: String(d.midi), label: text.drums[d.midi] }))
 
 /** The rules for what a drummer can play, and the list of hits they hide. They act at once and change no notes. */

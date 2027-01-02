@@ -1,6 +1,6 @@
 import type { Link, Note } from "@/lib/api"
 import type { Grid } from "@/lib/rhythm"
-import { drumOf, DRUMS } from "./drums.ts"
+import { drumOf, DRUMS, footnotes } from "./drums.ts"
 import { graces, has, type Sound } from "./marks.ts"
 import { printedBars, runAt, type Run } from "./repeats.ts"
 import { barTicks, QUARTER, quarterOf, settle, SIXTEENTH, THIRD, tickAt, tripletsIn } from "./steps.ts"
@@ -322,10 +322,15 @@ export function musicXml(chords: Chord[], grid: Grid, info: { title: string; par
     ? DRUMS.map((d) => `<score-instrument id="P1-I${d.midi}"><instrument-name>${escape(text.drums[d.midi])}</instrument-name></score-instrument>`).join("") +
       DRUMS.map((d) => `<midi-instrument id="P1-I${d.midi}"><midi-channel>10</midi-channel><midi-unpitched>${d.midi + 1}</midi-unpitched></midi-instrument>`).join("")
     : ""
+  const signs: Record<string, string> = { cross: "+", diamond: "\u25C6" }
+  const notes = drums && !screen && !only && !strip ? footnotes(chords.flatMap((c) => c.notes)) : []
+  const footnote = notes.length
+    ? `<credit page="1"><credit-words default-x="600" default-y="50" justify="center" valign="bottom">${escape(notes.map((d) => `${signs[d.head!]} ${text.drums[d.midi]}`).join("    "))}</credit-words></credit>`
+    : ""
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n` +
     `<score-partwise version="4.0"><work><work-title>${escape(info.title)}</work-title></work>` +
-    `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>` +
+    `<identification>${info.credit ? `<rights>${escape(info.credit)}</rights>` : ""}<encoding><software>Stemroom</software></encoding></identification>${footnote}` +
     `<part-list><score-part id="P1"><part-name>${escape(info.part)}</part-name>${kit}</score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>`
   return { xml, marks: [...marks.values()].sort((a, b) => a.at - b.at), rests, printed }
 }
