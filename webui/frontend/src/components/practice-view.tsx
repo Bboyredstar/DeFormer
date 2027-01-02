@@ -35,7 +35,7 @@ export function PracticeView({ studio }: { studio: Studio }) {
         <div className="flex w-full items-center gap-3 sm:w-64">
           <span className="text-sm text-muted-foreground">{text.speed}</span>
           <Slider aria-label={text.speed} min={0.5} max={1} step={0.05} value={[settings.speed]} onValueChange={([speed]) => set({ speed })} />
-          <output className="w-16 text-right text-2xl font-semibold tabular-nums">{Math.round(settings.speed * 100)}%</output>
+          <output className="min-w-18 shrink-0 text-right text-2xl font-semibold tabular-nums">{Math.round(settings.speed * 100)}%</output>
         </div>
         <Switch on={studio.mutePart} onClick={() => studio.setMutePart(!studio.mutePart)}>{text.muteMine}</Switch>
         <Switch on={settings.countIn} onClick={() => set({ countIn: !settings.countIn })}>{text.countIn}</Switch>

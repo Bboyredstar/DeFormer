@@ -56,6 +56,15 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
   }
   const count = grid.lastBar - grid.firstBar + 1
   const every = [1, 2, 4, 8, 16, 32].find((n) => (width / count) * n >= (grid.known ? 28 : 40)) ?? 64
+  // Bars differ in length, so a number is also left out when it would touch the one before.
+  const numbered = new Set<number>()
+  let free = -Infinity
+  for (let bar = grid.firstBar; bar <= grid.lastBar; bar++) {
+    const x = (grid.barTime(bar) / grid.duration) * width
+    if ((bar - Math.max(0, grid.firstBar)) % every || x < free) continue
+    numbered.add(bar)
+    free = x + (grid.known ? 12 + 8 * String(grid.label(bar)).length : 40)
+  }
   const place = (time: number) => `${(time / grid.duration) * 100}%`
   const from = grid.barTime(drawn.from)
   return (
@@ -91,10 +100,10 @@ function Ruler({ grid, loop, onLoop, onSeek }: { grid: Grid; loop: LoopBars; onL
       {Array.from({ length: count }, (_, i) => grid.firstBar + i).map((bar) => (
         <span
           key={bar}
-          className="pointer-events-none absolute inset-y-0 border-l border-input pt-4.5 pl-1 text-xs text-muted-foreground tabular-nums"
+          className={cn("pointer-events-none absolute top-0 border-l border-input pt-4.5 pl-1 text-xs text-muted-foreground tabular-nums", numbered.has(bar) ? "h-full" : "h-4")}
           style={{ left: place(grid.barTime(bar)) }}
         >
-          {(bar - Math.max(0, grid.firstBar)) % every === 0 && (grid.known ? grid.label(bar) : clock(grid.barTime(bar)))}
+          {numbered.has(bar) && (grid.known ? grid.label(bar) : clock(grid.barTime(bar)))}
         </span>
       ))}
       <div
@@ -162,7 +171,7 @@ export function Tracks({ studio, zoom, onNotes }: { studio: Studio; zoom: number
                 </Button>
               </div>
               <div className="flex h-7 items-center gap-2 text-xs text-muted-foreground">
-                <span className="hidden w-11 md:inline">{text.volume}</span>
+                <span className="hidden w-16 shrink-0 md:inline">{text.volume}</span>
                 <Slider aria-label={`${text.volume}: ${label}`} min={0} max={1} step={0.02} value={[channel.volume]} onValueChange={([volume]) => setChannel(index, { volume })} />
               </div>
               {canNotate(stem, song.stems) ? (
@@ -179,7 +188,7 @@ export function Tracks({ studio, zoom, onNotes }: { studio: Studio; zoom: number
                 <span className="hidden md:block" />
               )}
               <div className="hidden h-7 items-center gap-2 text-xs text-muted-foreground md:flex">
-                <span className="w-11">{text.pan}</span>
+                <span className="w-16 shrink-0">{text.pan}</span>
                 <Slider aria-label={`${text.pan}: ${label}`} min={-1} max={1} step={0.1} value={[channel.pan]} onValueChange={([pan]) => setChannel(index, { pan })} />
               </div>
             </div>

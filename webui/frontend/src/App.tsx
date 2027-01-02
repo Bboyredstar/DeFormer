@@ -99,7 +99,7 @@ export default function App() {
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-seam bg-bar px-3 py-2 md:px-4">
         <h1 className="font-bold">{text.product}</h1>
         {job && (
-          <div className="flex min-w-0 flex-1 items-center gap-1">
+          <div className="order-last flex min-w-0 basis-full items-center gap-1 sm:order-none sm:flex-1">
             <Choice label={text.song} className="max-w-60 min-w-0" value={job.id} onChange={open} options={jobs!.map((j) => ({ value: j.id, label: j.name }))} />
             <AlertDialog>
               <AlertDialogTrigger asChild>
